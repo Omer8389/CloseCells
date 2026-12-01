@@ -7,11 +7,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.closecells.app.remotepairingtest'
+        applicationId 'com.closecells.app.p2ptest'
         minSdk 26
         targetSdk 34
-        versionCode 15
-        versionName '0.15-test'
+        versionCode 16
+        versionName '0.16-test'
     }
 
     compileOptions {
@@ -21,5 +21,6 @@ android {
 }
 
 dependencies {
+    implementation 'io.github.webrtc-sdk:android:150.7871.04'
     testImplementation 'junit:junit:4.13.2'
 }

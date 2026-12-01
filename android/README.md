@@ -1,6 +1,6 @@
-# CloseCells 0.15 — uzaktan eşleştirme test adayı
+# CloseCells 0.16 — internet üzerinden P2P test adayı
 
-0.15 Test, ayrı Android paket kimliği ve yerel iletişim portu kullanır. İki telefona da 0.15 Test'i kurun. 0.14 sohbet geçmişi kendi uygulamasında kalır.
+0.16 Test ayrı Android paket kimliği kullanır. İki telefona da 0.16 Test'i kurun. Önceki sohbet geçmişi kendi uygulamasında kalır.
 
 ## Uzaktan davet
 
@@ -8,16 +8,22 @@
 2. Alıcı dosyayı açıp cihaz kodunuzu doğrular ve **Uzaktan kabul** ile kabul dosyasını size yollar.
 3. Kabul dosyasını açın, alıcının kodunu doğrulayın ve **Onayla ve paylaş** ile onay dosyasını gönderin. Alıcı onayı açtığında eşleştirme tamamlanır.
 
-**Davet ve eşleştirme → Cihaz doğrulama kodum** ekranından kodunuzu görebilirsiniz. Dosyaları aynı menüdeki dosya seçiciden de açabilirsiniz. Aynı yerel ağda **Aynı Wi-Fi** seçeneği kullanılabilir.
+**Davet ve eşleştirme → Cihaz doğrulama kodum** ekranından kodunuzu görebilirsiniz. Dosyaları aynı menüdeki dosya seçiciden de açabilirsiniz.
 
 ## İnternet aktarımı
 
 Bir telefonda HTTPS adresini ve aile anahtarını kaydedin. **Ayarlar → İnternet aktarımı → Kayıtlı ayarları paylaş** ile dosyayı güvendiğiniz aile üyenize gönderin. Alıcı **Ayar dosyasını aç** ile dosyayı seçer, gösterilen HTTPS adresini inceler ve **Kullan** ile onaylar. Bu dosya aile erişim anahtarını içerir.
 
+## Mesajın izlediği yol
+
+CloseCells önce WebRTC veri kanalıyla doğrudan internet bağlantısı dener. Açık STUN hizmeti adres keşfine yardımcı olur. Var olan HTTPS aktarıcısı, iki eşleşmiş cihazın imzalı ve alıcı anahtarıyla şifrelenmiş kısa bağlantı bilgilerini taşır. Bağlantı denemesi 18 saniyede tamamlanamazsa mesaj HTTPS kuyruğuna geçer. Doğrudan gönderimden sonra imzalı teslim onayı için 6 saniye beklenir.
+
+Yerel UDP yayını, yerel ağdaki cihazları keşfetme ve aynı Wi-Fi üzerinden ilk eşleştirme bu sürümde kaldırıldı. İnternet erişimi için Wi-Fi veya mobil veri kullanılabilir. Gönderilen mesajda imzalı teslim onayının geldiği yol **P2P** veya **HTTPS** olarak görünür.
+
 ## Cihaz kabulü
 İki farklı ağdaki cihazı uzaktan eşleştirin. Her iki telefonda da “Aktarıcı bağlı” yazısını doğrulayın. Her testi çift yönlü ve benzersiz mesajlarla gerçekleştirin. Alıcıda tek kopya, gönderende doğrulanmış teslim durumu arayın.
-1. Aynı Wi-Fi.
-2. Farklı internetli Wi-Fi ağları.
+1. Farklı internetli Wi-Fi ağlarında P2P teslim onayı.
+2. Doğrudan trafiğe izin vermeyen iki ağda HTTPS teslim onayı.
 3. Wi-Fi ↔ mobil internet.
 4. Mobil ↔ mobil.
 5. Farklı operatörler.

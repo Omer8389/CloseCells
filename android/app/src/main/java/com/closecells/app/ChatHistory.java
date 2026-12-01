@@ -31,12 +31,12 @@ final class ChatHistory {
     }
 
     static SharedPreferences.Editor markDelivered(SharedPreferences state, SharedPreferences.Editor editor,
-                                                   String person, String id) throws JSONException {
+                                                   String person, String id, String transport) throws JSONException {
         JSONArray rows = read(state, person);
         for (int index = 0; index < rows.length(); index++) {
             JSONObject row = rows.optJSONObject(index);
             if (row != null && id.equals(row.optString("id"))) {
-                row.put("delivered", true);
+                row.put("delivered", true).put("deliveryPath", transport);
                 return editor.putString(PREFIX + person, rows.toString());
             }
         }

@@ -31,12 +31,13 @@ final class MessageLink {
     final String recipient;
     final String id;
     final long createdAt;
+    final boolean signal;
     private final byte[] payload;
     private final byte[] signature;
     private final byte[] encrypted;
 
     private MessageLink(String sender, String recipient, String id, long createdAt,
-                        byte[] payload, byte[] signature, byte[] encrypted) {
+                        byte[] payload, byte[] signature, byte[] encrypted, boolean signal) {
         this.sender = sender;
         this.recipient = recipient;
         this.id = id;
@@ -44,10 +45,21 @@ final class MessageLink {
         this.payload = payload;
         this.signature = signature;
         this.encrypted = encrypted;
+        this.signal = signal;
     }
 
     static String create(String text, KeyPair signing, String recipient, PublicKey encryption, long now)
             throws IOException, GeneralSecurityException {
+        return encode(text, signing, recipient, encryption, now, 1);
+    }
+
+    static String createSignal(String part, KeyPair signing, String recipient, PublicKey encryption, long now)
+            throws IOException, GeneralSecurityException {
+        return encode(part, signing, recipient, encryption, now, 2);
+    }
+
+    private static String encode(String text, KeyPair signing, String recipient, PublicKey encryption,
+                                 long now, int version) throws IOException, GeneralSecurityException {
         byte[] plaintext = text.getBytes(StandardCharsets.UTF_8);
         if (text.trim().isEmpty() || plaintext.length > MAX_BYTES) {
             throw new IOException("Kısa bir test mesajı yaz. Üst sınır 160 bayt.");
@@ -57,7 +69,7 @@ final class MessageLink {
         byte[] encrypted = cipher.doFinal(plaintext);
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
-            out.writeByte(1);
+            out.writeByte(version);
             out.writeUTF(PairingLink.fingerprint(signing.getPublic()));
             out.writeUTF(recipient);
             out.writeUTF(UUID.randomUUID().toString());
@@ -83,17 +95,18 @@ final class MessageLink {
             String recipient = in.readUTF();
             String id = in.readUTF();
             long createdAt = in.readLong();
-            if (version != 1 || !sender.matches("[A-Za-z0-9_-]{43}") ||
+            if ((version != 1 && version != 2) || !sender.matches("[A-Za-z0-9_-]{43}") ||
                     !recipient.matches("[A-Za-z0-9_-]{43}") || !UUID.fromString(id).toString().equals(id) ||
                     in.available() != 256 || signature.length < 8 || signature.length > 80) {
                 throw new IOException("Geçersiz mesaj bağlantısı.");
             }
-            if (createdAt <= now - LIFETIME || createdAt > now + 5 * 60 * 1000L) {
+            long lifetime = version == 2 ? PeerSignal.LIFETIME : LIFETIME;
+            if (createdAt <= now - lifetime || createdAt > now + 5 * 60 * 1000L) {
                 throw new IOException("Mesajın süresi dolmuş veya cihaz saati farklı.");
             }
             byte[] encrypted = new byte[256];
             in.readFully(encrypted);
-            return new MessageLink(sender, recipient, id, createdAt, payload, signature, encrypted);
+            return new MessageLink(sender, recipient, id, createdAt, payload, signature, encrypted, version == 2);
         }
     }
 
