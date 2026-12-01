@@ -66,13 +66,7 @@ final class InternetRelay {
     private static final Base64.Encoder BASE64 = Base64.getUrlEncoder().withoutPadding();
 
     static String normalizedUrl(String value) throws IOException {
-        URL url = new URL(value);
-        if (!"https".equals(url.getProtocol()) || url.getHost().isEmpty() || url.getUserInfo() != null
-                || url.getQuery() != null || url.getRef() != null
-                || !(url.getPath().isEmpty() || "/".equals(url.getPath()))) {
-            throw new IOException("Yalnızca HTTPS servis adresini gir.");
-        }
-        return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+        return RelaySettings.normalizeOrigin(value);
     }
 
     static JSONObject exchange(ConnectivityManager connectivity, String origin, String token, JSONObject input)

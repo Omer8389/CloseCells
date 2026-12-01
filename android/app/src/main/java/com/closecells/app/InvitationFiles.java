@@ -20,10 +20,19 @@ import java.util.UUID;
 
 public final class InvitationFiles extends ContentProvider {
     static final String MIME = "application/octet-stream";
+    static final String SETTINGS = "CloseCells-Internet-Ayarlari.txt";
     private static final String MAGIC = "CloseCells/Invite/1\n";
     private static final int MAX_FILE = 2080;
 
-    static Uri create(Context context, String link, boolean response) throws IOException {
+    static Uri create(Context context, String payload, String name) throws IOException {
+        return write(context, MAGIC + payload, name);
+    }
+
+    static Uri createSettings(Context context, RelaySettings settings) throws IOException {
+        return write(context, settings.asText(), SETTINGS);
+    }
+
+    private static Uri write(Context context, String text, String name) throws IOException {
         File root = new File(context.getCacheDir(), "invitations");
         File[] older = root.listFiles();
         if (older != null) for (File old : older) {
@@ -35,10 +44,9 @@ public final class InvitationFiles extends ContentProvider {
         }
         String id = UUID.randomUUID().toString();
         File dir = new File(root, id);
-        if (!dir.mkdirs()) throw new IOException("Davet dosyası oluşturulamadı.");
-        String name = response ? "CloseCells-Kabul.closecells" : "CloseCells-Davet.closecells";
+        if (!dir.mkdirs()) throw new IOException("Paylaşım dosyası oluşturulamadı.");
         try (FileOutputStream out = new FileOutputStream(new File(dir, name))) {
-            out.write((MAGIC + link).getBytes(StandardCharsets.US_ASCII));
+            out.write(text.getBytes(StandardCharsets.UTF_8));
         }
         return new Uri.Builder().scheme("content").authority(context.getPackageName() + ".invitations")
                 .appendPath(id).appendPath(name).build();
@@ -53,8 +61,12 @@ public final class InvitationFiles extends ContentProvider {
             output.write(buffer, 0, length);
         }
         String data = new String(output.toByteArray(), StandardCharsets.US_ASCII);
-        if (!data.startsWith(MAGIC + PairingLink.PREFIX)) throw new IOException("Bu dosya CloseCells daveti değil.");
-        return data.substring(MAGIC.length());
+        if (!data.startsWith(MAGIC)) throw new IOException("Bu dosya CloseCells daveti değil.");
+        String payload = data.substring(MAGIC.length()).trim();
+        if (!payload.startsWith(PairingLink.PREFIX) && !payload.startsWith(InviteReceipt.ACK)) {
+            throw new IOException("Bu dosya CloseCells daveti değil.");
+        }
+        return payload;
     }
 
     @Override public boolean onCreate() { return true; }
@@ -63,7 +75,8 @@ public final class InvitationFiles extends ContentProvider {
         if (getContext() == null || uri.getPathSegments().size() != 2) throw new FileNotFoundException();
         String id = uri.getPathSegments().get(0);
         String name = uri.getPathSegments().get(1);
-        if (!id.matches("[a-f0-9-]{36}") || !name.matches("CloseCells-(Davet|Kabul)\\.closecells")) {
+        if (!id.matches("[a-f0-9-]{36}")
+                || !(SETTINGS.equals(name) || name.matches("CloseCells-(Davet|Kabul|Onay)\\.closecells"))) {
             throw new FileNotFoundException();
         }
         File result = new File(new File(new File(getContext().getCacheDir(), "invitations"), id), name);
@@ -71,7 +84,9 @@ public final class InvitationFiles extends ContentProvider {
         return result;
     }
 
-    @Override public String getType(Uri uri) { return MIME; }
+    @Override public String getType(Uri uri) {
+        return SETTINGS.equals(uri.getLastPathSegment()) ? "text/plain" : MIME;
+    }
 
     @Override public Cursor query(Uri uri, String[] projection, String selection,
                                   String[] selectionArgs, String sortOrder) {

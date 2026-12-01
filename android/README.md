@@ -1,14 +1,21 @@
-# CloseCells 0.14 — internet bağlantısı test adayı
+# CloseCells 0.15 — uzaktan eşleştirme test adayı
 
-0.14 Test, ayrı Android paket kimliği ve yerel iletişim portu kullanır. Eski kurulumdaki sohbetleri korumak için 0.14 Test'i yanına kurun ve iki telefonu yeni uygulamada yeniden eşleştirin.
+0.15 Test, ayrı Android paket kimliği ve yerel iletişim portu kullanır. İki telefona da 0.15 Test'i kurun. 0.14 sohbet geçmişi kendi uygulamasında kalır.
 
-## Değişiklikler
-- HTTPS aktarımı her denemede Android'in o anda seçtiği ağ üzerinden bağlantı kurar. Ağın kullanılabilirliği veya bağlantı özellikleri değişince bekleyen aktarım yeniden denenir.
-- Ayar dosyası seçildiğinde bağlantı ayarları kaydedilir. Ayar ve sohbet ekranları, arka plandaki gerçek aktarım denemesinin durumunu gösterir.
-- Yerel Wi-Fi aktarımı ve imzalı teslim onayı kullanılmaya devam eder.
+## Uzaktan davet
+
+1. **Davet ve eşleştirme → Davet paylaş** ile dosyayı aile üyenize gönderin.
+2. Alıcı dosyayı açıp cihaz kodunuzu doğrular ve **Uzaktan kabul** ile kabul dosyasını size yollar.
+3. Kabul dosyasını açın, alıcının kodunu doğrulayın ve **Onayla ve paylaş** ile onay dosyasını gönderin. Alıcı onayı açtığında eşleştirme tamamlanır.
+
+**Davet ve eşleştirme → Cihaz doğrulama kodum** ekranından kodunuzu görebilirsiniz. Dosyaları aynı menüdeki dosya seçiciden de açabilirsiniz. Aynı yerel ağda **Aynı Wi-Fi** seçeneği kullanılabilir.
+
+## İnternet aktarımı
+
+Bir telefonda HTTPS adresini ve aile anahtarını kaydedin. **Ayarlar → İnternet aktarımı → Kayıtlı ayarları paylaş** ile dosyayı güvendiğiniz aile üyenize gönderin. Alıcı **Ayar dosyasını aç** ile dosyayı seçer, gösterilen HTTPS adresini inceler ve **Kullan** ile onaylar. Bu dosya aile erişim anahtarını içerir.
 
 ## Cihaz kabulü
-İki cihaza da 0.14 Test'i kurun, aynı Wi-Fi'da eşleştirin ve aynı özel internet ayar dosyasını seçin. Her iki telefonda da “Aktarıcı bağlı” yazısını doğrulayın. Her testi çift yönlü ve benzersiz mesajlarla gerçekleştirin; alıcıda tek kopya, gönderende doğrulanmış teslim durumu arayın.
+İki farklı ağdaki cihazı uzaktan eşleştirin. Her iki telefonda da “Aktarıcı bağlı” yazısını doğrulayın. Her testi çift yönlü ve benzersiz mesajlarla gerçekleştirin. Alıcıda tek kopya, gönderende doğrulanmış teslim durumu arayın.
 1. Aynı Wi-Fi.
 2. Farklı internetli Wi-Fi ağları.
 3. Wi-Fi ↔ mobil internet.

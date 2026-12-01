@@ -56,6 +56,7 @@ public final class MainActivity extends Activity {
 
     private static final int OPEN_INVITATION = 41;
     private static final String ACCEPT_OUT = "accept.out.";
+    private static final String REMOTE_OUT = "accept.remote.";
     private static final String ACCEPTED = "accept.confirmed.";
     private final Runnable sendAcceptances = this::transmitAcceptances;
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -420,7 +421,7 @@ public final class MainActivity extends Activity {
 
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add("Davet bağlantısı").setOnMenuItemClickListener(item -> {
+        menu.getMenu().add("Davet ve eşleştirme").setOnMenuItemClickListener(item -> {
             showInviteMenu(); return true;
         });
         menu.getMenu().add("Yeni grup").setOnMenuItemClickListener(item -> {
@@ -467,6 +468,11 @@ public final class MainActivity extends Activity {
         open.setText("Ayar dosyasını aç");
         open.setAllCaps(false);
         fields.addView(open, new LinearLayout.LayoutParams(-1, -2));
+        Button share = new Button(this);
+        share.setText("Kayıtlı ayarları paylaş");
+        share.setAllCaps(false);
+        fields.addView(share, new LinearLayout.LayoutParams(-1, -2));
+        share.setOnClickListener(view -> shareRelaySettings());
 
         EditText address = new EditText(this);
         address.setSingleLine(true);
@@ -482,8 +488,10 @@ public final class MainActivity extends Activity {
         access.setText(state.getString(InternetRelay.ACCESS_KEY, ""));
         fields.addView(access, new LinearLayout.LayoutParams(-1, -2));
 
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(fields);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("İnternet aktarımı")
-                .setView(fields).setNegativeButton("Vazgeç", null)
+                .setView(scroll).setNegativeButton("Kapat", null)
                 .setNeutralButton("Devre dışı bırak", (d, w) -> {
                     state.edit().remove(InternetRelay.URL_KEY).remove(InternetRelay.ACCESS_KEY)
                             .remove(InternetRelay.LAST_SUCCESS_KEY).remove(InternetRelay.ERROR_KEY).apply();
@@ -496,7 +504,7 @@ public final class MainActivity extends Activity {
         });
         open.setOnClickListener(view -> {
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("text/plain");
+                    .setType("*/*");
             try {
                 startActivityForResult(picker, PICK_RELAY_SETTINGS);
                 dialog.dismiss();
@@ -510,7 +518,7 @@ public final class MainActivity extends Activity {
                     try { origin = InternetRelay.normalizedUrl(address.getText().toString().trim()); }
                     catch (IOException invalid) { address.setError("Geçerli bir HTTPS servis adresi gir."); return; }
                     String token = access.getText().toString().trim();
-                    if (!token.matches("[A-Za-z0-9_-]{24,128}")) {
+                    if (!RelaySettings.validAccessKey(token)) {
                         access.setError("Geçerli aile erişim anahtarını gir.");
                         return;
                     }
@@ -529,48 +537,55 @@ public final class MainActivity extends Activity {
 
     private void importRelaySettings(Uri file) {
         new Thread(() -> {
-            try (InputStream in = getContentResolver().openInputStream(file);
-                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
-                if (in == null) throw new IOException();
-                byte[] buffer = new byte[256];
-                int count;
-                while ((count = in.read(buffer)) != -1) {
-                    if (out.size() + count > 4096) throw new IOException();
-                    out.write(buffer, 0, count);
-                }
-                String[] lines = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8)
-                        .split("\\R");
-                String origin = "";
-                String key = "";
-                for (int index = 0; index + 1 < lines.length; index++) {
-                    String label = lines[index].trim();
-                    if (label.equals("HTTPS servis adresi")) origin = lines[index + 1].trim();
-                    if (label.equals("Aile erişim anahtarı")) key = lines[index + 1].trim();
-                }
-                final String server = InternetRelay.normalizedUrl(origin);
-                if (!InternetRelay.DEFAULT_ORIGIN.equals(server) || !key.matches("[A-Za-z0-9_-]{24,128}")) {
-                    throw new IOException();
-                }
-                final String token = key;
+            try (InputStream in = getContentResolver().openInputStream(file)) {
+                if (in == null) throw new IOException("CloseCells internet ayar dosyasını seç.");
+                RelaySettings settings = RelaySettings.read(in);
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    saveRelaySettings(server, token);
-                    editRelay();
+                    new AlertDialog.Builder(this).setTitle("Bu aktarıcıyı kullan")
+                            .setMessage(settings.origin + "\n\nBu adresi tanıyorsan ayarları onayla.")
+                            .setNegativeButton("Vazgeç", null)
+                            .setPositiveButton("Kullan", (dialog, which) -> {
+                                saveRelaySettings(settings.origin, settings.accessKey);
+                                editRelay();
+                            }).show();
                 });
             } catch (IOException | SecurityException unavailable) {
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) notice("Ayar dosyası açılamadı",
-                            "CloseCells-0.11-Internet-Ayarlari.txt dosyasını seç.");
+                            "CloseCells internet ayar dosyasını seç. Dosyada HTTPS adresi ve aile anahtarı bulunmalı.");
                 });
             }
         }, "CloseCells ayar dosyası").start();
     }
 
+    private void shareRelaySettings() {
+        final RelaySettings settings;
+        try {
+            settings = new RelaySettings(state.getString(InternetRelay.URL_KEY, ""),
+                    state.getString(InternetRelay.ACCESS_KEY, ""));
+        } catch (IOException missing) {
+            notice("İnternet ayarı gerekiyor", "Önce HTTPS adresini ve aile anahtarını kaydet.");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("İnternet ayarlarını paylaş")
+                .setMessage(settings.origin + "\n\nDosya aile erişim anahtarını içerir. Yalnızca güvendiğin aile üyesiyle paylaş.")
+                .setNegativeButton("Vazgeç", null)
+                .setPositiveButton("Dosyayı paylaş", (dialog, which) -> {
+                    try {
+                        shareFile(InvitationFiles.createSettings(this, settings), "text/plain", "İnternet ayarlarını paylaş");
+                    } catch (IOException error) {
+                        notice("Ayarlar paylaşılamadı", "Dosyayı hazırlamak için tekrar dene.");
+                    }
+                }).show();
+    }
+
     private void showInviteMenu() {
         new AlertDialog.Builder(this).setTitle("Davet")
-                .setItems(new String[]{"Davet paylaş", "Davet dosyasını aç"}, (dialog, item) -> {
+                .setItems(new String[]{"Davet paylaş", "Davet, kabul veya onay dosyası aç", "Cihaz doğrulama kodum"}, (dialog, item) -> {
                     if (item == 0) withName(this::shareInvite);
-                    else openInvitation();
+                    else if (item == 1) openInvitation();
+                    else showDeviceCode();
                 })
                 .setNegativeButton("Kapat", null).show();
     }
@@ -632,7 +647,7 @@ public final class MainActivity extends Activity {
 
     private void shareInvite() {
         try {
-            shareInvitation(getInvite());
+            shareInvitation(getInvite(), "CloseCells-Davet.closecells", "Daveti paylaş");
         } catch (GeneralSecurityException | IOException error) {
             notice("Davet oluşturulamadı", "Davet dosyası hazırlanamadı. Tekrar dene.");
         }
@@ -640,16 +655,23 @@ public final class MainActivity extends Activity {
 
     private void reviewLink(String rawLink) {
         try {
+            if (rawLink.startsWith(InviteReceipt.ACK)) {
+                if (!completeInvitationAck(rawLink, null, REMOTE_OUT)) {
+                    notice("Onay eşleşmedi", "Gönderdiğin kabul dosyasına karşılık gelen onayı aç.");
+                }
+                return;
+            }
             PairingLink invite = PairingLink.read(rawLink, System.currentTimeMillis());
-            if (invite.type != PairingLink.INVITE || invite.messageKey == null) {
-                notice("Yeni davet gerekli", "Gönderenden CloseCells 0.07 ile davet oluşturmasını iste.");
+            if (invite.messageKey == null) {
+                notice("Yeni davet gerekli", "Gönderenden güncel CloseCells ile yeniden davet paylaşmasını iste.");
                 return;
             }
             if (invite.fingerprint.equals(PairingLink.fingerprint(DeviceKeys.identity().getPublic()))) {
-                notice("Kendi davetin", "Bu daveti diğer telefonda aç.");
+                notice("Kendi dosyan", "Bu dosyayı diğer telefonda aç.");
                 return;
             }
-            showInvitation(invite, rawLink);
+            if (invite.type == PairingLink.RESPONSE) showRemoteResponse(invite);
+            else showInvitation(invite, rawLink);
         } catch (IOException error) {
             notice("Davet açılamadı", error.getMessage());
         } catch (GeneralSecurityException | IllegalArgumentException error) {
@@ -657,46 +679,89 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void showInvitation(PairingLink invite, String rawLink) {
-        String savedName = state.getString(NAME, "");
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(invite.name)
-                .setNegativeButton("Reddet", null);
-        if (PairingLink.validName(savedName)) {
-            builder.setPositiveButton("Kabul et",
-                    (dialog, which) -> acceptInvite(invite, rawLink, savedName)).show();
-            return;
-        }
-        EditText name = new EditText(this);
-        name.setSingleLine(true);
-        name.setHint("Görünen adın");
-        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
-        AlertDialog dialog = builder.setView(fieldBox(name)).setPositiveButton("Kabul et", null).create();
-        dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                .setOnClickListener(view -> {
-                    String entered = name.getText().toString().trim();
-                    if (!PairingLink.validName(entered)) {
-                        name.setError("Geçerli bir ad gir.");
-                        return;
-                    }
-                    dialog.dismiss();
-                    acceptInvite(invite, rawLink, entered);
-                }));
-        dialog.show();
+    private String verificationCode(String fingerprint) {
+        return fingerprint.substring(0, 4) + "-" + fingerprint.substring(4, 8) + "-" + fingerprint.substring(8, 12);
     }
 
-    private void acceptInvite(PairingLink invite, String rawLink, String name) {
+    private void showDeviceCode() {
+        try {
+            notice("Cihaz doğrulama kodun", verificationCode(PairingLink.fingerprint(DeviceKeys.identity().getPublic())));
+        } catch (IOException | GeneralSecurityException error) {
+            notice("Cihaz kodu açılamadı", "Tekrar dene.");
+        }
+    }
+
+    private void showInvitation(PairingLink invite, String rawLink) {
+        new AlertDialog.Builder(this).setTitle(invite.name)
+                .setMessage("Cihaz kodu " + verificationCode(invite.fingerprint)
+                        + "\nBu kodu gönderen kişiyle doğrula.")
+                .setNegativeButton("Reddet", null)
+                .setNeutralButton("Aynı Wi-Fi", (dialog, which) -> withName(() -> acceptInvite(invite, rawLink, false)))
+                .setPositiveButton("Uzaktan kabul", (dialog, which) -> withName(() -> acceptInvite(invite, rawLink, true)))
+                .show();
+    }
+
+    private void acceptInvite(PairingLink invite, String rawLink, boolean remote) {
         try {
             if (invite.expiresAt <= System.currentTimeMillis()) {
                 notice("Davetin süresi doldu", "Gönderenden yeni bir davet iste.");
                 return;
             }
-            String response = PairingLink.respond(invite, name, DeviceKeys.identity(), DeviceKeys.messageKeys().getPublic());
-            save(state.edit().putString(NAME, name).putString(ACCEPT_OUT + invite.nonce, rawLink + "\n" + response));
+            String response = PairingLink.respond(invite, state.getString(NAME, ""),
+                    DeviceKeys.identity(), DeviceKeys.messageKeys().getPublic());
+            String prefix = remote ? REMOTE_OUT : ACCEPT_OUT;
+            save(state.edit().putString(prefix + invite.nonce, rawLink + "\n" + response));
+            if (remote) {
+                shareInvitation(response, "CloseCells-Kabul.closecells", "Kabul dosyasını davet sahibine gönder");
+                return;
+            }
             notifyShort("Kabul gönderiliyor. İki telefonda da CloseCells açık kalsın.");
             handler.removeCallbacks(sendAcceptances);
             if (MessageService.transport() != null) handler.post(sendAcceptances);
         } catch (GeneralSecurityException | IOException error) {
             notice("Davet kabul edilemedi", "Davet kaydedilemedi. Tekrar dene.");
+        }
+    }
+
+    private void showRemoteResponse(PairingLink response) throws GeneralSecurityException, IOException {
+        if (!expectedRemoteResponse(response, System.currentTimeMillis())) {
+            notice("Kabul eşleşmedi", "Bu kabul dosyası için geçerli davetin bulunamadı. Yeni davet paylaş.");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(response.name)
+                .setMessage("Cihaz kodu " + verificationCode(response.fingerprint)
+                        + "\nKodu aile üyenle doğrulayıp onay dosyasını ona gönder.")
+                .setNegativeButton("Vazgeç", null)
+                .setPositiveButton("Onayla ve paylaş", (dialog, which) -> confirmRemoteResponse(response))
+                .show();
+    }
+
+    private boolean expectedRemoteResponse(PairingLink response, long now)
+            throws GeneralSecurityException, IOException {
+        if (response.expiresAt <= now || !response.target.equals(PairingLink.fingerprint(DeviceKeys.identity().getPublic()))) {
+            return false;
+        }
+        String prior = state.getString(ACCEPTED + response.nonce, "");
+        if (!prior.isEmpty()) return prior.equals(acceptedMarker(response)) && !contactName(response.fingerprint).isEmpty();
+        String pending = state.getString(PENDING, "");
+        return !pending.isEmpty() && response.answers(PairingLink.read(pending, now));
+    }
+
+    private void confirmRemoteResponse(PairingLink response) {
+        try {
+            long now = System.currentTimeMillis();
+            if (!expectedRemoteResponse(response, now)) {
+                notice("Kabul eşleşmedi", "Yeni bir davet paylaş.");
+                return;
+            }
+            String ack = InviteReceipt.create(response, DeviceKeys.identity().getPrivate());
+            if (state.getString(ACCEPTED + response.nonce, "").isEmpty()) {
+                recordAcceptedResponse(response, now);
+                revealPairedContact(response.fingerprint);
+            }
+            shareInvitation(ack, "CloseCells-Onay.closecells", "Onay dosyasını aile üyene gönder");
+        } catch (IOException | GeneralSecurityException | IllegalArgumentException error) {
+            notice("Onay hazırlanamadı", "Kabul dosyasını yeniden açıp tekrar dene.");
         }
     }
 
@@ -738,11 +803,9 @@ public final class MainActivity extends Activity {
         if (response.type != PairingLink.RESPONSE || response.messageKey == null
                 || !response.target.equals(PairingLink.fingerprint(DeviceKeys.identity().getPublic()))) return;
 
-        String acceptedKey = ACCEPTED + response.nonce;
-        String marker = response.expiresAt + ":" + response.fingerprint;
-        String prior = state.getString(acceptedKey, "");
+        String prior = state.getString(ACCEPTED + response.nonce, "");
         if (!prior.isEmpty()) {
-            if (prior.equals(marker) && !contactName(response.fingerprint).isEmpty()) {
+            if (prior.equals(acceptedMarker(response)) && !contactName(response.fingerprint).isEmpty()) {
                 acknowledgeInvitation(response, source);
             }
             return;
@@ -753,8 +816,20 @@ public final class MainActivity extends Activity {
         PairingLink invite = PairingLink.read(pending, now);
         if (!response.answers(invite)) return;
 
+        recordAcceptedResponse(response, now);
+        MessageService.rememberPeer(state, response.fingerprint, source);
+        acknowledgeInvitation(response, source);
+        revealPairedContact(response.fingerprint);
+        notifyShort(response.name + " daveti kabul etti.");
+    }
+
+    private String acceptedMarker(PairingLink response) {
+        return response.expiresAt + ":" + response.fingerprint;
+    }
+
+    private void recordAcceptedResponse(PairingLink response, long now) throws IOException {
         SharedPreferences.Editor editor = saveContact(state.edit(), response)
-                .putString(acceptedKey, marker).remove(PENDING);
+                .putString(ACCEPTED + response.nonce, acceptedMarker(response)).remove(PENDING);
         state.getAll().forEach((key, value) -> {
             if (!key.startsWith(ACCEPTED) || !(value instanceof String)) return;
             try {
@@ -765,10 +840,6 @@ public final class MainActivity extends Activity {
             }
         });
         save(editor);
-        MessageService.rememberPeer(state, response.fingerprint, source);
-        acknowledgeInvitation(response, source);
-        revealPairedContact(response.fingerprint);
-        notifyShort(response.name + " daveti kabul etti.");
     }
 
     private void acknowledgeInvitation(PairingLink response, InetSocketAddress source)
@@ -785,20 +856,26 @@ public final class MainActivity extends Activity {
     }
 
     private void receiveInvitationAck(String frame, InetSocketAddress source) throws GeneralSecurityException, IOException {
+        completeInvitationAck(frame, source, ACCEPT_OUT);
+    }
+
+    private boolean completeInvitationAck(String frame, InetSocketAddress source, String prefix)
+            throws GeneralSecurityException, IOException {
         String[] fields = frame.split(":", 3);
-        if (fields.length != 3 || fields[1].length() != 36) return;
-        String key = ACCEPT_OUT + fields[1];
+        if (fields.length != 3 || fields[1].length() != 36) return false;
+        String key = prefix + fields[1];
         String stored = state.getString(key, "");
         int separator = stored.indexOf('\n');
-        if (separator < 0) return;
+        if (separator < 0) return false;
         long now = System.currentTimeMillis();
         PairingLink invite = PairingLink.read(stored.substring(0, separator), now);
         PairingLink response = PairingLink.read(stored.substring(separator + 1), now);
-        if (!response.answers(invite) || !InviteReceipt.verifies(frame, response, invite.signingKey)) return;
+        if (!response.answers(invite) || !InviteReceipt.verifies(frame, response, invite.signingKey)) return false;
         save(saveContact(state.edit(), invite).remove(key));
         MessageService.rememberPeer(state, invite.fingerprint, source);
         revealPairedContact(invite.fingerprint);
         notifyShort(invite.name + " eklendi. Mesaj yazabilirsin.");
+        return true;
     }
 
     private void revealPairedContact(String person) {
@@ -1141,14 +1218,16 @@ public final class MainActivity extends Activity {
         showHome();
     }
 
-    private void shareInvitation(String link) throws IOException {
-        Uri file = InvitationFiles.create(this, link, false);
-        Intent share = new Intent(Intent.ACTION_SEND).setType(InvitationFiles.MIME)
+    private void shareInvitation(String payload, String filename, String title) throws IOException {
+        shareFile(InvitationFiles.create(this, payload, filename), InvitationFiles.MIME, title);
+    }
+
+    private void shareFile(Uri file, String mime, String title) {
+        Intent share = new Intent(Intent.ACTION_SEND).setType(mime)
                 .putExtra(Intent.EXTRA_STREAM, file)
-                .putExtra(Intent.EXTRA_TEXT, state.getString(NAME, ""))
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         share.setClipData(android.content.ClipData.newUri(getContentResolver(), "CloseCells", file));
-        startActivity(Intent.createChooser(share, "Daveti paylaş"));
+        startActivity(Intent.createChooser(share, title));
     }
 
     private void save(SharedPreferences.Editor editor) throws IOException {

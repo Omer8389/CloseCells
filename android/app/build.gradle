@@ -7,11 +7,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.closecells.app.internettest'
+        applicationId 'com.closecells.app.remotepairingtest'
         minSdk 26
         targetSdk 34
-        versionCode 14
-        versionName '0.14-test'
+        versionCode 15
+        versionName '0.15-test'
     }
 
     compileOptions {

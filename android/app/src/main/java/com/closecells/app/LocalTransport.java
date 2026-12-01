@@ -14,7 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 final class LocalTransport implements AutoCloseable {
-    private static final int PORT = 41937;
+    private static final int PORT = 41938;
     private static final int MAX_FRAME = 1200;
 
     interface Listener {
