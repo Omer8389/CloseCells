@@ -1,15 +1,12 @@
-# CloseCells Android prototipi
+# CloseCells 0.03 Android test sürümü
 
-Android Studio'da `android` klasörünü açın. Android SDK 35, JDK 17 ve Gradle 8.9 ile debug derlemesi alınabilir.
+Android Studio’da `android` klasörünü açın. Android SDK 35, JDK 17 ve Gradle 8.9 ile `gradle testDebugUnitTest assembleDebug` çalıştırın.
 
-```sh
-gradle assembleDebug
-```
+## İki telefonla deneme
 
-## Deneme
+1. Aynı test APK’sını iki Android telefona kurun. A telefonunda **⋮ → Davet bağlantısı → Davet oluştur veya paylaş** yolunu izleyin. Görünen adı girip bağlantıyı B’ye gönderin.
+2. B telefonunda bağlantıyı CloseCells’te açın. Mesaj uygulaması bağlantıyı tıklanabilir göstermiyorsa tamamını kopyalayıp **⋮ → Davet bağlantısı → Gelen bağlantıyı yapıştır** ekranına aktarın. **Daveti kabul et** seçeneğini seçin, görünen adınızı girin ve oluşan kabul bağlantısını A’ya geri gönderin.
+3. A telefonunda kabul bağlantısını aynı biçimde açın ve **Kişiyi ekle** seçeneğine dokunun. Her iki telefonda da karşı tarafın adı kişi listesinde görünmelidir.
+4. A telefonunda aynı kabul bağlantısını tekrar açın. İkinci kişi kaydı oluşmamalıdır. İki uygulamayı yeniden açıp kayıtların kaldığını kontrol edin.
 
-1. **⋮ → Davet bağlantısı → Bağlantı oluştur → Alıcı olarak aç** adımlarını izleyin.
-2. **Daveti kabul et → Ana ekrana dön** ile Selin'in listede göründüğünü doğrulayın.
-3. Uygulamayı yeniden başlatıp aynı daveti **Reddet** ile deneyin. Selin listede görünmemelidir.
-
-Örnek davet ve kişi listesi bu oturuma ait yerel prototip verileridir. Gerçek bağlantı iletimi, Android/iOS cihaz eşleştirme ve indirme QR kodu henüz uygulanmadı.
+Bu sürüm bağlantıları paylaşım uygulaması üzerinden taşır ve cihaz kimliklerini yerel kişi listesine kaydeder. Bağlantının kimden geldiğini paylaşım kanalından doğrulayın. CloseCells içinden mesaj gönderme ve sürüm indirme QR kodu henüz yoktur. 0.03 test APK’sı önceki prototiple yan yana kurulabilen ayrı paket kimliği kullanır.
