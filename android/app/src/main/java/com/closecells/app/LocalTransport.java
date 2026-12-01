@@ -89,6 +89,8 @@ final class LocalTransport implements AutoCloseable {
         socket.send(new DatagramPacket(bytes, bytes.length, address));
     }
 
+    boolean isClosed() { return socket.isClosed(); }
+
     @Override
     public void close() {
         socket.close();
