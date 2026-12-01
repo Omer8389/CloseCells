@@ -7,11 +7,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.closecells.app.onetaptest'
+        applicationId 'com.closecells.app.backgroundtest'
         minSdk 26
         targetSdk 34
-        versionCode 7
-        versionName '0.07-test'
+        versionCode 8
+        versionName '0.08-test'
     }
 
     compileOptions {

@@ -1,0 +1,201 @@
+package com.closecells.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+
+import org.json.JSONException;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.SocketException;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.PublicKey;
+import java.security.spec.X509EncodedKeySpec;
+import java.util.Base64;
+
+public final class MessageService extends Service {
+    private static final String STOP = "com.closecells.app.STOP_LOCAL_SERVICE";
+    static final String OPEN_CHAT = "com.closecells.app.OPEN_CHAT";
+    static final String PERSON = "person";
+    private static final String SERVICE_CHANNEL = "closecells-local-service";
+    private static final String MESSAGE_CHANNEL = "closecells-new-messages";
+    private static final int SERVICE_ID = 180;
+    private static LocalTransport network;
+    private static Observer observer;
+
+    interface Observer {
+        void ready();
+        void control(String frame, InetSocketAddress source);
+        boolean messageArrived(String person);
+    }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private WifiManager.MulticastLock multicast;
+    private WifiManager.WifiLock wifi;
+    private PowerManager.WakeLock wake;
+    private SharedPreferences state;
+    private NotificationManager notifications;
+
+    static void attach(Observer next) {
+        observer = next;
+        if (network != null) next.ready();
+    }
+
+    static void detach(Observer previous) {
+        if (observer == previous) observer = null;
+    }
+
+    static LocalTransport transport() {
+        return network;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        state = getSharedPreferences("closecells", MODE_PRIVATE);
+        notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel(
+                SERVICE_CHANNEL, "Yerel bağlantı", NotificationManager.IMPORTANCE_LOW));
+        NotificationChannel messages = new NotificationChannel(
+                MESSAGE_CHANNEL, "Yeni mesajlar", NotificationManager.IMPORTANCE_DEFAULT);
+        messages.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        notifications.createNotificationChannel(messages);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && STOP.equals(intent.getAction())) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        startForeground(SERVICE_ID, serviceNotification());
+        if (network == null) {
+            try {
+                network = new LocalTransport((frame, source) -> main.post(() -> receive(frame, source)));
+                acquireLocks();
+                if (observer != null) observer.ready();
+            } catch (SocketException error) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+        }
+        return START_STICKY;
+    }
+
+    private void acquireLocks() {
+        WifiManager manager = getApplicationContext().getSystemService(WifiManager.class);
+        if (manager != null) {
+            multicast = manager.createMulticastLock("CloseCells:local");
+            multicast.setReferenceCounted(false);
+            multicast.acquire();
+            wifi = manager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "CloseCells:local");
+            wifi.setReferenceCounted(false);
+            wifi.acquire();
+        }
+        PowerManager power = getSystemService(PowerManager.class);
+        wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CloseCells:local");
+        wake.setReferenceCounted(false);
+        wake.acquire();
+    }
+
+    private void receive(String frame, InetSocketAddress source) {
+        LocalTransport transport = network;
+        if (transport == null) return;
+        if (!frame.startsWith(MessageLink.PREFIX)) {
+            if (observer != null) observer.control(frame, source);
+            return;
+        }
+        try {
+            long now = System.currentTimeMillis();
+            MessageLink link = MessageLink.read(frame, now);
+            if (!link.recipient.equals(PairingLink.fingerprint(DeviceKeys.identity().getPublic()))) return;
+            String person = state.getString("contact." + link.sender, "");
+            String signing = state.getString("signing." + link.sender, "");
+            if (person.isEmpty() || signing.isEmpty()) return;
+            byte[] key = Base64.getDecoder().decode(signing);
+            PublicKey sender = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(key));
+            String text = link.open(sender, DeviceKeys.messageKeys().getPrivate());
+            String seenKey = "seen." + link.id;
+            if (!state.contains(seenKey)) {
+                SharedPreferences.Editor editor = state.edit().putLong(seenKey, link.createdAt);
+                state.getAll().forEach((name, value) -> {
+                    if (name.startsWith("seen.") && value instanceof Long && (Long) value <= now - MessageLink.LIFETIME) {
+                        editor.remove(name);
+                    }
+                });
+                if (!ChatHistory.append(state, editor, link.sender, text, false).commit()) return;
+                boolean visible = observer != null && observer.messageArrived(link.sender);
+                if (!visible) notifyMessage(link.sender, person);
+            }
+            String ack = DeliveryReceipt.create(link, DeviceKeys.identity().getPrivate());
+            new Thread(() -> {
+                try { transport.send(ack, source); }
+                catch (IOException ignored) { /* Retry uses the same message ID. */ }
+            }, "CloseCells teslim onayı").start();
+        } catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException ignored) {
+            // Only validated and saved messages receive a delivery receipt.
+        }
+    }
+
+    private Notification serviceNotification() {
+        PendingIntent stop = PendingIntent.getService(this, 0, new Intent(this, MessageService.class)
+                .setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, SERVICE_CHANNEL)
+                .setSmallIcon(R.drawable.ic_message_notification)
+                .setContentTitle("CloseCells bağlı")
+                .setContentText("Yerel ağ mesajlarını dinliyor.")
+                .setContentIntent(openChat(null)).setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "Durdur", stop).build())
+                .build();
+    }
+
+    private PendingIntent openChat(String person) {
+        Intent intent = new Intent(this, MainActivity.class)
+                .setAction(OPEN_CHAT)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (person != null) intent.putExtra(PERSON, person);
+        return PendingIntent.getActivity(this, person == null ? 1 : person.hashCode(), intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private void notifyMessage(String id, String person) {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) return;
+        Notification publicVersion = new Notification.Builder(this, MESSAGE_CHANNEL)
+                .setSmallIcon(R.drawable.ic_message_notification)
+                .setContentTitle("CloseCells").setContentText("Yeni mesaj").build();
+        Notification notification = new Notification.Builder(this, MESSAGE_CHANNEL)
+                .setSmallIcon(R.drawable.ic_message_notification)
+                .setContentTitle(person).setContentText("Yeni CloseCells mesajı")
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(publicVersion)
+                .setContentIntent(openChat(id)).setAutoCancel(true).build();
+        notifications.notify(id, 181, notification);
+    }
+
+    @Override
+    public void onDestroy() {
+        main.removeCallbacksAndMessages(null);
+        if (network != null) network.close();
+        network = null;
+        if (multicast != null && multicast.isHeld()) multicast.release();
+        if (wifi != null && wifi.isHeld()) wifi.release();
+        if (wake != null && wake.isHeld()) wake.release();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        super.onDestroy();
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+}

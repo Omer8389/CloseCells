@@ -1,9 +1,10 @@
-# CloseCells 0.07 Android test sürümü
+# CloseCells 0.08 Android test sürümü
 
-1. Her iki telefona 0.07 test APK’sını kurun. Aynı Wi-Fi ağına bağlanın ve CloseCells’i açın.
-2. A telefonunda **⋮ → Davet bağlantısı → Davet paylaş** yolundan WhatsApp’ı seçin ve dosyayı B’ye yollayın. Gönderdikten sonra A’da CloseCells’e dönün.
-3. B telefonunda dosyaya dokunun. Android uygulama sorarsa **CloseCells 0.07**’yi seçin. WhatsApp dosyayı doğrudan açamazsa **Paylaş → CloseCells 0.07** veya CloseCells’te **Davet dosyasını aç** yolunu kullanın.
-4. Gönderenin adı gösterildiğinde B’de **Kabul et**’e dokunun. İlk açılışta kendi görünen adınızı aynı ekranda yazabilirsiniz. Her iki listede kişi otomatik görünmelidir.
-5. Bir kişiye dokunup **Merhaba 👋** yazın ve **Gönder**’e basın. Alıcıda mesaj, gönderende **Teslim edildi** görünmelidir.
+İki telefona 0.08 kurun. 0.08 ayrı uygulama olarak kurulur ve yeniden eşleştirme gerekir.
 
-Davet ve mesaj onayı uygulama açıkken aynı yerel ağ üzerinden iletilir. Davet belgesi Android’in dosya yönlendirmesini kullanır. WhatsApp’ın Android’e aktardığı dosya URI’si uzantıyı içermiyorsa doğrudan açma seçeneği görünmeyebilir. Test uygulaması önceki sürümlerin yanına kurulur ve ayrı kişi verisi tutar.
+1. İki telefonu aynı Wi-Fi ağına bağlayıp CloseCells’i açın. Android bildirim izni sorarsa izin verin.
+2. A telefonundan WhatsApp ile davet gönderin. B’de davet dosyasına dokunun. Açma seçeneklerinde CloseCells 0.08 varsa onu seçin. Gönderenin adı göründüğünde **Kabul et** düğmesine dokunun.
+3. B’nin ekranını kilitleyin. A’dan emoji içeren bir mesaj gönderin. A’da **Teslim edildi**, B’de kilit ekranı bildirim ayarları izin veriyorsa CloseCells bildirimi görünmelidir. Bildirime dokununca sohbet açılmalıdır. Aynı denemeyi ters yönde yapın.
+4. Kişiye dokunun ve sohbet başlığının sağında **Sesli arama** ile **Görüntülü arama** düğmelerini doğrulayın. Bu pakette aramaların kendisi etkin değildir.
+
+Yerel bağlantı servisi etkin olduğunda Android devam eden bir bildirim gösterir. Bildirimdeki **Durdur** seçeneği yerel dinlemeyi durdurur. Derin uyku, üretici pil kısıtlamaları ve yerel ağın ayarları arka plan teslimini etkileyebilir. WhatsApp dosyayı Android’e açma isteği olarak aktarmazsa CloseCells içinden **Davet dosyasını aç** yolunu kullanın.
