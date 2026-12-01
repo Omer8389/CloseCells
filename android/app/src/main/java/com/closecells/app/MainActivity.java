@@ -8,6 +8,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -16,6 +17,8 @@ import android.text.InputFilter;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -36,7 +39,11 @@ import java.util.Locale;
 public final class MainActivity extends Activity {
     private static final int FOREST = Color.rgb(16, 61, 53);
     private static final int MINT = Color.rgb(188, 235, 212);
-    private static final int SURFACE = Color.rgb(248, 250, 247);
+    private static final int SURFACE = Color.rgb(252, 250, 246);
+    private static final int TEXT = Color.rgb(20, 43, 37);
+    private static final int MUTED = Color.rgb(83, 105, 99);
+    private static final int SEARCH_FILL = Color.rgb(240, 245, 241);
+    private static final int FILTER_FILL = Color.rgb(237, 240, 236);
     private static final String KEY_ALIAS = "closecells.pairing.v1";
     private static final String CONTACT_PREFIX = "contact.";
     private static final String PENDING = "pending-invite";
@@ -54,7 +61,8 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         state = getSharedPreferences("closecells", MODE_PRIVATE);
         getWindow().setStatusBarColor(FOREST);
-        getWindow().setNavigationBarColor(FOREST);
+        getWindow().setNavigationBarColor(SURFACE);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         showHome();
         if (savedInstanceState == null) handleIntent(getIntent());
     }
@@ -79,7 +87,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(6), dp(6), dp(6));
+        bar.setPadding(dp(16), dp(7), dp(8), dp(7));
         bar.setBackgroundColor(FOREST);
         TextView title = text("CloseCells", 22, Color.WHITE);
         title.setTypeface(null, Typeface.BOLD);
@@ -87,32 +95,61 @@ public final class MainActivity extends Activity {
         title.setAutoSizeTextTypeUniformWithConfiguration(15, 22, 1,
                 android.util.TypedValue.COMPLEX_UNIT_SP);
         bar.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
-        action(bar, "+", "Video ekle", () -> notice("Video ekle", "Bu testte davet akışı kullanılabilir."));
-        action(bar, "▷", "Paylaşım videoları", () -> notice("Paylaşım videoları", "Video paylaşımı sonraki aşamada eklenecek."));
-        action(bar, "▦", "İndirme barkodu", () -> notice("İndirme barkodu", "Kararlı sürüm yayımlandığında indirme QR kodu burada görünür."));
-        Button menu = action(bar, "⋮", "Menü", null);
+        action(bar, R.drawable.ic_video_add, "Video ekle", true,
+                () -> notice("Video ekle", "Bu testte davet akışı kullanılabilir."));
+        action(bar, R.drawable.ic_video_feed, "Paylaşım videoları", false,
+                () -> notice("Paylaşım videoları", "Video paylaşımı sonraki aşamada eklenecek."));
+        action(bar, R.drawable.ic_download_qr, "İndirme barkodu", false,
+                () -> notice("İndirme barkodu", "Kararlı sürüm yayımlandığında indirme QR kodu burada görünür."));
+        ImageButton menu = action(bar, R.drawable.ic_more, "Menü", false, null);
         menu.setOnClickListener(view -> showMenu(menu));
         root.addView(bar);
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(14), dp(12), dp(14), dp(8));
+        LinearLayout searchBox = new LinearLayout(this);
+        searchBox.setGravity(Gravity.CENTER_VERTICAL);
+        searchBox.setPadding(dp(13), 0, dp(12), 0);
+        searchBox.setBackground(surface(SEARCH_FILL, 14));
+        ImageView searchIcon = new ImageView(this);
+        searchIcon.setImageResource(R.drawable.ic_search);
+        searchIcon.setColorFilter(MUTED);
+        searchIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        searchBox.addView(searchIcon, new LinearLayout.LayoutParams(dp(20), dp(20)));
         EditText search = new EditText(this);
         search.setSingleLine(true);
         search.setTextSize(16);
+        search.setTextColor(TEXT);
+        search.setHintTextColor(MUTED);
         search.setHint("Ara · Kişi veya grup");
         search.setText(query);
-        body.addView(search, new LinearLayout.LayoutParams(-1, dp(48)));
+        search.setPaddingRelative(dp(9), 0, 0, 0);
+        search.setBackground(null);
+        searchBox.addView(search, new LinearLayout.LayoutParams(0, -1, 1));
+        searchBox.setOnClickListener(view -> {
+            search.requestFocus();
+            getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .showSoftInput(search, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        });
+        body.addView(searchBox, new LinearLayout.LayoutParams(-1, dp(48)));
         LinearLayout filters = new LinearLayout(this);
+        filters.setPadding(0, dp(10), 0, 0);
         ArrayList<Button> buttons = new ArrayList<>();
         for (String label : new String[]{"Tümü", "Kişiler", "Gruplar"}) {
             Button button = new Button(this);
             button.setAllCaps(false);
+            button.setSingleLine(true);
             button.setText(label);
+            button.setTextSize(13);
+            button.setTextColor(TEXT);
             button.setMinWidth(0);
             button.setMinimumWidth(0);
-            button.setPadding(dp(8), 0, dp(8), 0);
-            filters.addView(button, new LinearLayout.LayoutParams(0, dp(48), 1));
+            button.setPadding(dp(12), 0, dp(12), 0);
+            button.setStateListAnimator(null);
+            LinearLayout.LayoutParams chip = new LinearLayout.LayoutParams(-2, dp(44));
+            if (!buttons.isEmpty()) chip.setMarginStart(dp(7));
+            filters.addView(button, chip);
             buttons.add(button);
             button.setOnClickListener(view -> {
                 filter = label;
@@ -147,7 +184,8 @@ public final class MainActivity extends Activity {
         for (Button button : buttons) {
             boolean selected = filter.contentEquals(button.getText());
             button.setSelected(selected);
-            button.setBackgroundTintList(ColorStateList.valueOf(selected ? MINT : Color.WHITE));
+            button.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+            button.setBackground(ripple(selected ? MINT : FILTER_FILL, 22));
         }
     }
 
@@ -166,21 +204,39 @@ public final class MainActivity extends Activity {
         }
         Collections.sort(names, java.text.Collator.getInstance(turkish));
         for (String name : names) {
-            TextView row = text(name + "\nDavet ile eklendi", 17, FOREST);
-            row.setPadding(dp(14), dp(12), dp(14), dp(12));
-            GradientDrawable tile = new GradientDrawable();
-            tile.setColor(Color.WHITE);
-            tile.setCornerRadius(dp(13));
-            row.setBackground(tile);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-            params.bottomMargin = dp(6);
-            contacts.addView(row, params);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(10), 0, dp(10));
+
+            String initial = name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase(turkish);
+            TextView avatar = text(initial, 19, FOREST);
+            avatar.setGravity(Gravity.CENTER);
+            avatar.setTypeface(null, Typeface.BOLD);
+            avatar.setBackground(surface(MINT, 13));
+            avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            row.addView(avatar, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+            LinearLayout labels = new LinearLayout(this);
+            labels.setOrientation(LinearLayout.VERTICAL);
+            labels.setPaddingRelative(dp(12), 0, 0, 0);
+            TextView nameLabel = text(name, 16, TEXT);
+            nameLabel.setTypeface(null, Typeface.BOLD);
+            labels.addView(nameLabel);
+            labels.addView(text("Davet ile eklendi", 13, MUTED));
+            row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+            contacts.addView(row, new LinearLayout.LayoutParams(-1, -2));
+
+            View divider = new View(this);
+            divider.setBackgroundColor(Color.rgb(229, 235, 229));
+            contacts.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
         }
         if (names.isEmpty()) {
             String message = !query.isEmpty() ? "Eşleşen kişi veya grup yok."
                     : filter.equals("Gruplar") ? "Henüz grup yok."
                     : "Henüz kişi yok. ⋮ menüsünden davet bağlantısı oluşturabilirsin.";
-            contacts.addView(text(message, 15, FOREST));
+            TextView empty = text(message, 14, MUTED);
+            empty.setPadding(dp(2), dp(12), dp(2), dp(8));
+            contacts.addView(empty);
         }
     }
 
@@ -391,18 +447,32 @@ public final class MainActivity extends Activity {
         if (!editor.commit()) throw new IOException("Cihaza kayıt yapılamadı.");
     }
 
-    private Button action(LinearLayout bar, String glyph, String label, Runnable onClick) {
-        Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
-        button.setText(glyph);
-        button.setTextColor(Color.WHITE);
-        button.setTextSize(22);
-        button.setPadding(0, 0, 0, 0);
-        button.setMinWidth(0);
-        button.setMinimumWidth(0);
+    private ImageButton action(LinearLayout bar, int icon, String label, boolean highlighted,
+                               Runnable onClick) {
+        ImageButton button = new ImageButton(this);
+        button.setImageResource(icon);
+        button.setColorFilter(highlighted ? FOREST : Color.WHITE);
+        button.setScaleType(ImageView.ScaleType.CENTER);
         button.setContentDescription(label);
-        bar.addView(button, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        button.setTooltipText(label);
+        button.setBackground(ripple(highlighted ? MINT : Color.TRANSPARENT, 12));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(44), dp(44));
+        size.setMarginStart(dp(1));
+        bar.addView(button, size);
         if (onClick != null) button.setOnClickListener(view -> onClick.run());
         return button;
+    }
+
+    private GradientDrawable surface(int color, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color);
+        drawable.setCornerRadius(dp(radius));
+        return drawable;
+    }
+
+    private RippleDrawable ripple(int color, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x300A6754),
+                surface(color, radius), surface(Color.WHITE, radius));
     }
 
     private LinearLayout fieldBox(View field) {

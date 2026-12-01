@@ -7,11 +7,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.closecells.app.pairingtest'
+        applicationId 'com.closecells.app.designtest'
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName '0.03-test'
+        versionCode 4
+        versionName '0.04-test'
     }
 
     compileOptions {

@@ -1,4 +1,4 @@
-# CloseCells 0.03 Android test sürümü
+# CloseCells 0.04 Android test sürümü
 
 Android Studio’da `android` klasörünü açın. Android SDK 35, JDK 17 ve Gradle 8.9 ile `gradle testDebugUnitTest assembleDebug` çalıştırın.
 
@@ -9,4 +9,4 @@ Android Studio’da `android` klasörünü açın. Android SDK 35, JDK 17 ve Gra
 3. A telefonunda kabul bağlantısını aynı biçimde açın ve **Kişiyi ekle** seçeneğine dokunun. Her iki telefonda da karşı tarafın adı kişi listesinde görünmelidir.
 4. A telefonunda aynı kabul bağlantısını tekrar açın. İkinci kişi kaydı oluşmamalıdır. İki uygulamayı yeniden açıp kayıtların kaldığını kontrol edin.
 
-Bu sürüm bağlantıları paylaşım uygulaması üzerinden taşır ve cihaz kimliklerini yerel kişi listesine kaydeder. Bağlantının kimden geldiğini paylaşım kanalından doğrulayın. CloseCells içinden mesaj gönderme ve sürüm indirme QR kodu henüz yoktur. 0.03 test APK’sı önceki prototiple yan yana kurulabilen ayrı paket kimliği kullanır.
+Bu sürüm bağlantıları paylaşım uygulaması üzerinden taşır ve cihaz kimliklerini yerel kişi listesine kaydeder. Bağlantının kimden geldiğini paylaşım kanalından doğrulayın. CloseCells içinden mesaj gönderme ve sürüm indirme QR kodu henüz yoktur. 0.04 test APK’sı 0.03 ile yan yana kurulabilen ayrı paket kimliği kullanır.
