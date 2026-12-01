@@ -411,9 +411,59 @@ public final class MainActivity extends Activity {
             notice("Yeni grup", "Grup oluşturma sonraki aşamada eklenecek."); return true;
         });
         menu.getMenu().add("Ayarlar").setOnMenuItemClickListener(item -> {
-            editName(() -> notice("Ayarlar", "Görünen ad kaydedildi.")); return true;
+            new AlertDialog.Builder(this).setTitle("Ayarlar")
+                    .setItems(new String[]{"Görünen ad", "İnternet aktarımı"}, (dialog, choice) -> {
+                        if (choice == 0) editName(() -> notice("Ayarlar", "Görünen ad kaydedildi."));
+                        else editRelay();
+                    }).show();
+            return true;
         });
         menu.show();
+    }
+
+    private void editRelay() {
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(18), dp(7), dp(18), dp(4));
+        EditText address = new EditText(this);
+        address.setSingleLine(true);
+        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        address.setHint("HTTPS servis adresi");
+        address.setText(state.getString(InternetRelay.URL_KEY, ""));
+        fields.addView(address, new LinearLayout.LayoutParams(-1, -2));
+
+        EditText access = new EditText(this);
+        access.setSingleLine(true);
+        access.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        access.setHint("Aile erişim anahtarı");
+        access.setText(state.getString(InternetRelay.ACCESS_KEY, ""));
+        fields.addView(access, new LinearLayout.LayoutParams(-1, -2));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("İnternet aktarımı")
+                .setMessage("Mobil veri için iki telefonda da aynı servis adresi ve aile anahtarı gerekir.")
+                .setView(fields).setNegativeButton("Vazgeç", null)
+                .setNeutralButton("Devre dışı bırak", (d, w) -> {
+                    state.edit().remove(InternetRelay.URL_KEY).remove(InternetRelay.ACCESS_KEY)
+                            .remove("relay-last-success").apply();
+                    MessageService.requestRelay();
+                })
+                .setPositiveButton("Kaydet", null).create();
+        dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(view -> {
+                    String origin;
+                    try { origin = InternetRelay.normalizedUrl(address.getText().toString().trim()); }
+                    catch (IOException error) { address.setError("Geçerli bir HTTPS servis adresi gir."); return; }
+                    String token = access.getText().toString().trim();
+                    if (!token.matches("[A-Za-z0-9_-]{24,128}")) {
+                        access.setError("En az 24 karakterli aile erişim anahtarını gir.");
+                        return;
+                    }
+                    state.edit().putString(InternetRelay.URL_KEY, origin).putString(InternetRelay.ACCESS_KEY, token)
+                            .remove("relay-last-success").apply();
+                    MessageService.requestRelay();
+                    dialog.dismiss();
+                }));
+        dialog.show();
     }
 
     private void showInviteMenu() {

@@ -16,6 +16,8 @@ import android.os.Looper;
 import android.os.PowerManager;
 
 import org.json.JSONException;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -42,6 +44,12 @@ public final class MessageService extends Service {
     private static LocalTransport network;
     private static MessageService running;
     private final Runnable retry = this::retryOutbox;
+    private final Runnable relayPoll = this::pollRelay;
+    private final java.util.concurrent.ExecutorService relayWorker =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.LinkedHashMap<String, JSONObject> relayReceived = new java.util.LinkedHashMap<>();
+    private boolean relayBusy;
+    private int relayOffset;
     private final java.util.concurrent.ExecutorService outgoing =
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private static Observer observer;
@@ -105,10 +113,10 @@ public final class MessageService extends Service {
                 if (observer != null) observer.ready();
                 sendQueued();
             } catch (SocketException error) {
-                stopSelf();
-                return START_NOT_STICKY;
+                // The internet path does not need a local UDP socket.
             }
         }
+        requestRelay();
         return START_STICKY;
     }
 
@@ -132,10 +140,133 @@ public final class MessageService extends Service {
         if (running == null) return;
         running.main.removeCallbacks(running.retry);
         running.main.post(running.retry);
+        requestRelay();
+    }
+
+    static void requestRelay() {
+        if (running == null) return;
+        running.main.removeCallbacks(running.relayPoll);
+        running.main.post(running.relayPoll);
+    }
+
+    private JSONObject relayPacket(String to, String id, String frame) throws JSONException {
+        return new JSONObject().put("to", to).put("id", id).put("frame", frame);
+    }
+
+    private void pollRelay() {
+        String origin = state.getString(InternetRelay.URL_KEY, "");
+        String access = state.getString(InternetRelay.ACCESS_KEY, "");
+        if (origin.isEmpty() || access.isEmpty() || relayBusy) return;
+        try {
+            long now = System.currentTimeMillis();
+            JSONArray outgoing = new JSONArray();
+            JSONArray received = new JSONArray();
+            java.util.ArrayList<String> sentReceivedKeys = new java.util.ArrayList<>();
+            java.util.HashMap<String, String> sentAcks = new java.util.HashMap<>();
+            java.util.ArrayList<String> messages = new java.util.ArrayList<>();
+            SharedPreferences.Editor expired = state.edit();
+            for (java.util.Map.Entry<String, ?> entry : state.getAll().entrySet()) {
+                String key = entry.getKey();
+                if (!(entry.getValue() instanceof String)) continue;
+                String packed = (String) entry.getValue();
+                if (key.startsWith(InternetRelay.ACK_PREFIX) && outgoing.length() < 10) {
+                    int split = packed.indexOf('\n');
+                    if (split < 0) { expired.remove(key); continue; }
+                    String id = key.substring(InternetRelay.ACK_PREFIX.length());
+                    String to = packed.substring(0, split);
+                    int endTime = packed.indexOf('\n', split + 1);
+                    if (endTime < 0) { expired.remove(key); continue; }
+                    long createdAt;
+                    try { createdAt = Long.parseLong(packed.substring(split + 1, endTime)); }
+                    catch (NumberFormatException invalid) { expired.remove(key); continue; }
+                    if (createdAt <= now - MessageLink.LIFETIME || !state.contains("contact." + to)) {
+                        expired.remove(key);
+                        continue;
+                    }
+                    outgoing.put(relayPacket(to, id, packed.substring(endTime + 1)));
+                    sentAcks.put(to + ":" + id, packed);
+                } else if (key.startsWith(OUTBOX)) {
+                    messages.add(packed);
+                }
+            }
+            java.util.Collections.sort(messages);
+            int checked = 0;
+            while (checked < messages.size() && outgoing.length() < 20) {
+                String frame = messages.get(Math.floorMod(relayOffset, messages.size()));
+                relayOffset++;
+                checked++;
+                try {
+                    MessageLink link = MessageLink.read(frame, now);
+                    if (state.contains("contact." + link.recipient)) {
+                        outgoing.put(relayPacket(link.recipient, link.id, frame));
+                    }
+                } catch (IOException | IllegalArgumentException ignored) { }
+            }
+            expired.apply();
+            for (java.util.Map.Entry<String, JSONObject> entry : relayReceived.entrySet()) {
+                if (received.length() == 20) break;
+                received.put(entry.getValue());
+                sentReceivedKeys.add(entry.getKey());
+            }
+            JSONObject payload = new JSONObject().put("time", now).put("nonce", java.util.UUID.randomUUID().toString())
+                    .put("outgoing", outgoing).put("received", received);
+            relayBusy = true;
+            relayWorker.execute(() -> {
+                JSONObject reply = null;
+                try { reply = InternetRelay.exchange(origin, access, payload); }
+                catch (IOException | GeneralSecurityException | JSONException ignored) { }
+                JSONObject result = reply;
+                main.post(() -> finishRelay(origin, access, result, sentReceivedKeys, sentAcks));
+            });
+        } catch (JSONException failure) {
+            main.postDelayed(relayPoll, 10_000);
+        }
+    }
+
+    private void finishRelay(String origin, String access, JSONObject result,
+            java.util.ArrayList<String> sentReceived, java.util.HashMap<String, String> sentAcks) {
+        if (running != this) return;
+        relayBusy = false;
+        if (!origin.equals(state.getString(InternetRelay.URL_KEY, ""))
+                || !access.equals(state.getString(InternetRelay.ACCESS_KEY, ""))) {
+            relayReceived.clear();
+            requestRelay();
+            return;
+        }
+        if (result != null) {
+            for (String key : sentReceived) relayReceived.remove(key);
+            SharedPreferences.Editor confirmed = state.edit();
+            JSONArray accepted = result.optJSONArray("accepted");
+            for (int index = 0; accepted != null && index < accepted.length(); index++) {
+                JSONObject item = accepted.optJSONObject(index);
+                if (item == null) continue;
+                String id = item.optString("id");
+                String saved = sentAcks.get(item.optString("to") + ":" + id);
+                String key = InternetRelay.ACK_PREFIX + id;
+                if (saved != null && saved.equals(state.getString(key, ""))) confirmed.remove(key);
+            }
+            confirmed.putLong("relay-last-success", System.currentTimeMillis()).apply();
+            JSONArray inbox = result.optJSONArray("inbox");
+            for (int index = 0; inbox != null && index < inbox.length(); index++) {
+                JSONObject incoming = inbox.optJSONObject(index);
+                if (incoming == null) continue;
+                String from = incoming.optString("from");
+                String id = incoming.optString("id");
+                String frame = incoming.optString("frame");
+                if (!from.matches("[A-Za-z0-9_-]{43}") || !id.matches("[0-9a-f-]{36}")) continue;
+                if (consume(frame, null, from, id)) {
+                    try {
+                        relayReceived.put(from + ":" + id, new JSONObject().put("from", from).put("id", id));
+                    } catch (JSONException ignored) { }
+                }
+            }
+        }
+        main.removeCallbacks(relayPoll);
+        main.postDelayed(relayPoll, result == null ? 12_000 : 6_000);
     }
 
     static void rememberPeer(SharedPreferences state, String person, InetSocketAddress address) {
-        if (address.getAddress() == null) return;
+        if (address == null || address.getAddress() == null) return;
         String ip = address.getAddress().getHostAddress();
         if (!ip.equals(state.getString(PEER + person, ""))) state.edit().putString(PEER + person, ip).apply();
     }
@@ -175,22 +306,24 @@ public final class MessageService extends Service {
         main.postDelayed(retry, 7500);
     }
 
-    private void receiveAck(String frame, InetSocketAddress source)
+    private boolean receiveAck(String frame, InetSocketAddress source, String remoteSender, String remoteId)
             throws IOException, GeneralSecurityException, JSONException {
         String[] fields = frame.split(":", 3);
-        if (fields.length != 3 || fields[1].length() != 36) return;
+        if (fields.length != 3 || fields[1].length() != 36
+                || (remoteId != null && !remoteId.equals(fields[1]))) return true;
         String key = OUTBOX + fields[1];
         String packet = state.getString(key, "");
-        if (packet.isEmpty()) return;
+        if (packet.isEmpty()) return true;
         MessageLink link = MessageLink.read(packet, System.currentTimeMillis());
+        if (remoteSender != null && !remoteSender.equals(link.recipient)) return true;
         String signing = state.getString("signing." + link.recipient, "");
-        if (signing.isEmpty()) return;
+        if (signing.isEmpty()) return true;
         PublicKey recipient = signingKey(signing);
-        if (!DeliveryReceipt.verifies(frame, link, recipient)) return;
-        if (ChatHistory.markDelivered(state, state.edit().remove(key), link.recipient, link.id).commit()) {
-            rememberPeer(state, link.recipient, source);
-            if (observer != null) observer.messageArrived(link.recipient);
-        }
+        if (!DeliveryReceipt.verifies(frame, link, recipient)) return true;
+        if (!ChatHistory.markDelivered(state, state.edit().remove(key), link.recipient, link.id).commit()) return false;
+        rememberPeer(state, link.recipient, source);
+        if (observer != null) observer.messageArrived(link.recipient);
+        return true;
     }
 
     private static PublicKey signingKey(String encoded) throws GeneralSecurityException {
@@ -199,48 +332,59 @@ public final class MessageService extends Service {
     }
 
     private void receive(String frame, InetSocketAddress source) {
-        LocalTransport transport = network;
-        if (transport == null) return;
-        if (frame.startsWith(DeliveryReceipt.PREFIX)) {
-            try { receiveAck(frame, source); }
-            catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException ignored) { }
-            return;
-        }
-        if (!frame.startsWith(MessageLink.PREFIX)) {
-            if (observer != null) observer.control(frame, source);
-            return;
-        }
+        consume(frame, source, null, null);
+    }
+
+    private boolean consume(String frame, InetSocketAddress source, String remoteSender, String remoteId) {
         try {
+            if (frame.startsWith(DeliveryReceipt.PREFIX)) return receiveAck(frame, source, remoteSender, remoteId);
+            if (!frame.startsWith(MessageLink.PREFIX)) {
+                if (source != null && observer != null) observer.control(frame, source);
+                return true;
+            }
             long now = System.currentTimeMillis();
             MessageLink link = MessageLink.read(frame, now);
-            if (!link.recipient.equals(PairingLink.fingerprint(DeviceKeys.identity().getPublic()))) return;
+            if (remoteSender != null && (!remoteSender.equals(link.sender) || !link.id.equals(remoteId))) return true;
+            if (!link.recipient.equals(PairingLink.fingerprint(DeviceKeys.identity().getPublic()))) return true;
             String person = state.getString("contact." + link.sender, "");
             String signing = state.getString("signing." + link.sender, "");
-            if (person.isEmpty() || signing.isEmpty()) return;
+            if (person.isEmpty() || signing.isEmpty()) return true;
             String text = link.open(signingKey(signing), DeviceKeys.messageKeys().getPrivate());
             rememberPeer(state, link.sender, source);
+            String ack = DeliveryReceipt.create(link, DeviceKeys.identity().getPrivate());
+            SharedPreferences.Editor editor = state.edit();
+            if (source == null) editor.putString(InternetRelay.ACK_PREFIX + link.id,
+                    link.sender + "\n" + link.createdAt + "\n" + ack);
             String seenKey = "seen." + link.id;
-            if (!state.contains(seenKey)) {
-                SharedPreferences.Editor editor = state.edit().putLong(seenKey, link.createdAt);
+            boolean fresh = !state.contains(seenKey);
+            boolean visible = false;
+            if (fresh) {
+                editor.putLong(seenKey, link.createdAt);
                 state.getAll().forEach((name, value) -> {
                     if (name.startsWith("seen.") && value instanceof Long && (Long) value <= now - MessageLink.LIFETIME) {
                         editor.remove(name);
                     }
                 });
-                boolean visible = observer != null && observer.isChatVisible(link.sender);
+                visible = observer != null && observer.isChatVisible(link.sender);
                 if (!visible) editor.putInt(UNREAD + link.sender, unread(state, link.sender) + 1)
                         .putLong(LAST_UNREAD + link.sender, now);
-                if (!ChatHistory.append(state, editor, link.sender, text, false, link).commit()) return;
-                if (observer != null) observer.messageArrived(link.sender);
-                if (!visible) refreshUnread(true);
+                ChatHistory.append(state, editor, link.sender, text, false, link);
             }
-            String ack = DeliveryReceipt.create(link, DeviceKeys.identity().getPrivate());
-            new Thread(() -> {
-                try { transport.send(ack, source); }
-                catch (IOException ignored) { /* Retry uses the same message ID. */ }
-            }, "CloseCells teslim onayı").start();
-        } catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException ignored) {
-            // Only validated and saved messages receive a delivery receipt.
+            if (!editor.commit()) return false;
+            if (fresh && observer != null) observer.messageArrived(link.sender);
+            if (fresh && !visible) refreshUnread(true);
+            LocalTransport transport = network;
+            if (source != null && transport != null) {
+                outgoing.execute(() -> {
+                    try { transport.send(ack, source); }
+                    catch (IOException ignored) { /* Retry uses the same message ID. */ }
+                });
+            }
+            return true;
+        } catch (IOException | GeneralSecurityException | IllegalArgumentException invalid) {
+            return true;
+        } catch (JSONException storage) {
+            return false;
         }
     }
 
@@ -252,7 +396,7 @@ public final class MessageService extends Service {
         return new Notification.Builder(this, SERVICE_CHANNEL)
                 .setSmallIcon(R.drawable.ic_message_notification)
                 .setContentTitle("CloseCells bağlı")
-                .setContentText("Yerel ağ mesajlarını dinliyor.")
+                .setContentText("Mesajları dinliyor.")
                 .setContentIntent(openChat(null)).setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, "Pil ayarları", battery).build())
                 .addAction(new Notification.Action.Builder(null, "Durdur", stop).build())
@@ -323,6 +467,7 @@ public final class MessageService extends Service {
         main.removeCallbacksAndMessages(null);
         running = null;
         outgoing.shutdownNow();
+        relayWorker.shutdownNow();
         if (network != null) network.close();
         network = null;
         if (multicast != null && multicast.isHeld()) multicast.release();
