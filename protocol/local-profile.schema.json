@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CloseCells local profile v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "deviceId",
+    "displayName"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "deviceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    },
+    "familyId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "familyName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    }
+  },
+  "dependentRequired": {
+    "familyId": [
+      "familyName"
+    ],
+    "familyName": [
+      "familyId"
+    ]
+  }
+}
