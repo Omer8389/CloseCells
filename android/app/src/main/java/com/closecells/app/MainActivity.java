@@ -102,6 +102,20 @@ public final class MainActivity extends Activity {
         getWindow().setNavigationBarColor(SURFACE);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         showHome();
+        if (savedInstanceState == null) openSharedInvitation(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openSharedInvitation(intent);
+    }
+
+    private void openSharedInvitation(Intent intent) {
+        if (!Intent.ACTION_SEND.equals(intent.getAction())) return;
+        Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        if (uri != null && "content".equals(uri.getScheme())) readInvitation(uri);
     }
 
     @Override
@@ -126,7 +140,10 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != OPEN_INVITATION || result != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
+        readInvitation(data.getData());
+    }
+
+    private void readInvitation(Uri uri) {
         new Thread(() -> {
             try (InputStream input = getContentResolver().openInputStream(uri)) {
                 if (input == null) throw new IOException();
