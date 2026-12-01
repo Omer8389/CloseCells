@@ -30,27 +30,43 @@ final class PairingLink {
     final String target;
     final String fingerprint;
     final long expiresAt;
+    final PublicKey signingKey;
+    final PublicKey messageKey;
 
     private PairingLink(int type, String name, String nonce, String target,
-                        String fingerprint, long expiresAt) {
+                        String fingerprint, long expiresAt, PublicKey signingKey, PublicKey messageKey) {
         this.type = type;
         this.name = name;
         this.nonce = nonce;
         this.target = target;
         this.fingerprint = fingerprint;
         this.expiresAt = expiresAt;
+        this.signingKey = signingKey;
+        this.messageKey = messageKey;
     }
 
     static String newInvite(String name, KeyPair keys, long now)
             throws GeneralSecurityException, IOException {
         return encode(INVITE, name, UUID.randomUUID().toString(), "",
-                now + LIFETIME, keys);
+                now + LIFETIME, keys, null);
+    }
+
+    static String newInvite(String name, KeyPair keys, long now, PublicKey messageKey)
+            throws GeneralSecurityException, IOException {
+        return encode(INVITE, name, UUID.randomUUID().toString(), "", now + LIFETIME, keys, messageKey);
     }
 
     static String respond(PairingLink invite, String name, KeyPair keys)
             throws GeneralSecurityException, IOException {
         if (invite.type != INVITE) throw new IOException("Davet bekleniyor.");
-        return encode(RESPONSE, name, invite.nonce, invite.fingerprint, invite.expiresAt, keys);
+        return encode(RESPONSE, name, invite.nonce, invite.fingerprint, invite.expiresAt, keys, null);
+    }
+
+    static String respond(PairingLink invite, String name, KeyPair keys, PublicKey messageKey)
+            throws GeneralSecurityException, IOException {
+        if (invite.type != INVITE) throw new IOException("Davet bekleniyor.");
+        return encode(RESPONSE, name, invite.nonce, invite.fingerprint, invite.expiresAt,
+                keys, invite.messageKey == null ? null : messageKey);
     }
 
     boolean answers(PairingLink invite) {
@@ -63,11 +79,11 @@ final class PairingLink {
     }
 
     private static String encode(int type, String name, String nonce, String target,
-                                 long expiry, KeyPair keys)
+                                 long expiry, KeyPair keys, PublicKey messageKey)
             throws GeneralSecurityException, IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream output = new DataOutputStream(bytes)) {
-            output.writeByte(1);
+            output.writeByte(messageKey == null ? 1 : 2);
             output.writeByte(type);
             output.writeUTF(name);
             output.writeUTF(nonce);
@@ -76,6 +92,11 @@ final class PairingLink {
             byte[] publicKey = keys.getPublic().getEncoded();
             output.writeShort(publicKey.length);
             output.write(publicKey);
+            if (messageKey != null) {
+                byte[] encodedMessageKey = messageKey.getEncoded();
+                output.writeShort(encodedMessageKey.length);
+                output.write(encodedMessageKey);
+            }
         }
         byte[] payload = bytes.toByteArray();
         Signature signer = Signature.getInstance("SHA256withECDSA");
@@ -100,15 +121,29 @@ final class PairingLink {
             String target = input.readUTF();
             long expiry = input.readLong();
             int keyLength = input.readUnsignedShort();
-            if (version != 1 || (type != INVITE && type != RESPONSE)
+            if ((version != 1 && version != 2) || (type != INVITE && type != RESPONSE)
                     || !validName(name) || !UUID.fromString(nonce).toString().equals(nonce)
                     || (type == INVITE ? !target.isEmpty() : !target.matches("[A-Za-z0-9_-]{43}"))
-                    || keyLength == 0 || keyLength > 256 || keyLength != input.available()) {
+                    || keyLength == 0 || keyLength > 256 || keyLength > input.available()) {
                 throw new IOException("Bağlantı biçimi geçersiz.");
             }
             byte[] encodedKey = new byte[keyLength];
             input.readFully(encodedKey);
             PublicKey key = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(encodedKey));
+            PublicKey messageKey = null;
+            if (version == 2) {
+                int messageKeySize = input.readUnsignedShort();
+                if (messageKeySize < 256 || messageKeySize > 512 || messageKeySize != input.available()) {
+                    throw new IOException("Mesaj anahtarı geçersiz.");
+                }
+                byte[] messageKeyBytes = new byte[messageKeySize];
+                input.readFully(messageKeyBytes);
+                messageKey = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(messageKeyBytes));
+                if (((java.security.interfaces.RSAPublicKey) messageKey).getModulus().bitLength() != 2048) {
+                    throw new IOException("Mesaj anahtarı geçersiz.");
+                }
+            }
+            if (input.available() != 0) throw new IOException("Bağlantının sonu geçersiz.");
             Signature verifier = Signature.getInstance("SHA256withECDSA");
             verifier.initVerify(key);
             verifier.update(payload);
@@ -116,7 +151,7 @@ final class PairingLink {
             if (expiry <= now || expiry > now + LIFETIME + CLOCK_SKEW) {
                 throw new IOException("Bağlantının süresi dolmuş veya cihaz saati farklı.");
             }
-            return new PairingLink(type, name, nonce, target, fingerprint(key), expiry);
+            return new PairingLink(type, name, nonce, target, fingerprint(key), expiry, key, messageKey);
         }
     }
 

@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.net.Uri;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -29,6 +30,13 @@ import android.widget.TextView;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
+import java.security.KeyFactory;
+import java.security.PublicKey;
+import java.security.spec.X509EncodedKeySpec;
+import java.util.Base64;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.spec.ECGenParameterSpec;
@@ -48,6 +56,11 @@ public final class MainActivity extends Activity {
     private static final String CONTACT_PREFIX = "contact.";
     private static final String PENDING = "pending-invite";
     private static final String NAME = "profile-name";
+    private static final String CHAT = "chat.";
+    private static final String SIGNING = "signing.";
+    private static final String ENCRYPTION = "encryption.";
+    private static final String SEEN = "seen.";
+    private static final String MESSAGE_ALIAS = "closecells.message.v1";
 
     private final Locale turkish = new Locale("tr", "TR");
     private SharedPreferences state;
@@ -76,7 +89,7 @@ public final class MainActivity extends Activity {
 
     private void handleIntent(Intent intent) {
         if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
-            reviewLink(intent.getDataString());
+            openLink(intent.getDataString());
         }
     }
 
@@ -191,19 +204,21 @@ public final class MainActivity extends Activity {
 
     private void renderContacts() {
         contacts.removeAllViews();
-        ArrayList<String> names = new ArrayList<>();
+        ArrayList<String> people = new ArrayList<>();
         if (!filter.equals("Gruplar")) {
             state.getAll().forEach((key, value) -> {
                 if (key.startsWith(CONTACT_PREFIX) && value instanceof String) {
                     String name = (String) value;
                     if (name.toLowerCase(turkish).contains(query.trim().toLowerCase(turkish))) {
-                        names.add(name);
+                        people.add(key.substring(CONTACT_PREFIX.length()));
                     }
                 }
             });
         }
-        Collections.sort(names, java.text.Collator.getInstance(turkish));
-        for (String name : names) {
+        java.text.Collator collator = java.text.Collator.getInstance(turkish);
+        Collections.sort(people, (a, b) -> collator.compare(contactName(a), contactName(b)));
+        for (String person : people) {
+            String name = contactName(person);
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(0, dp(10), 0, dp(10));
@@ -222,15 +237,24 @@ public final class MainActivity extends Activity {
             TextView nameLabel = text(name, 16, TEXT);
             nameLabel.setTypeface(null, Typeface.BOLD);
             labels.addView(nameLabel);
-            labels.addView(text("Davet ile eklendi", 13, MUTED));
+            JSONArray messages = history(person);
+            JSONObject last = messages.optJSONObject(messages.length() - 1);
+            TextView summary = text(last == null ? "Davet ile eklendi" : last.optString("text"), 13, MUTED);
+            summary.setSingleLine(true);
+            summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            labels.addView(summary);
             row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+            row.setBackground(ripple(Color.TRANSPARENT, 12));
+            row.setFocusable(true);
+            row.setOnClickListener(view -> showChat(person));
+            row.setOnLongClickListener(view -> { confirmDelete(person); return true; });
             contacts.addView(row, new LinearLayout.LayoutParams(-1, -2));
 
             View divider = new View(this);
             divider.setBackgroundColor(Color.rgb(229, 235, 229));
             contacts.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
         }
-        if (names.isEmpty()) {
+        if (people.isEmpty()) {
             String message = !query.isEmpty() ? "Eşleşen kişi veya grup yok."
                     : filter.equals("Gruplar") ? "Henüz grup yok."
                     : "Henüz kişi yok. ⋮ menüsünden davet bağlantısı oluşturabilirsin.";
@@ -256,9 +280,10 @@ public final class MainActivity extends Activity {
 
     private void showInviteMenu() {
         new AlertDialog.Builder(this).setTitle("Davet bağlantısı")
-                .setItems(new String[]{"Davet oluştur veya paylaş", "Gelen bağlantıyı yapıştır"},
-                        (dialog, item) -> {
+                .setItems(new String[]{"Davet oluştur veya paylaş", "Telefon numarasına SMS daveti",
+                                "Gelen bağlantıyı yapıştır"}, (dialog, item) -> {
                             if (item == 0) withName(this::shareInvite);
+                            else if (item == 1) withName(this::inviteByNumber);
                             else pasteLink();
                         })
                 .setNegativeButton("Kapat", null).show();
@@ -298,7 +323,7 @@ public final class MainActivity extends Activity {
 
     private void pasteLink() {
         EditText field = new EditText(this);
-        field.setHint("closecells://davet/…");
+        field.setHint("Davet, kabul veya mesaj bağlantısı");
         field.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2048)});
@@ -308,30 +333,70 @@ public final class MainActivity extends Activity {
         dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                 .setOnClickListener(view -> {
                     String link = field.getText().toString().trim();
-                    if (!link.startsWith(PairingLink.PREFIX)) {
+                    if (!link.startsWith(PairingLink.PREFIX) && !link.startsWith(MessageLink.PREFIX)) {
                         field.setError("CloseCells bağlantısının tamamını yapıştır.");
                         return;
                     }
                     dialog.dismiss();
-                    reviewLink(link);
+                    openLink(link);
                 }));
         dialog.show();
     }
 
+    private String getInvite() throws GeneralSecurityException, IOException {
+        long now = System.currentTimeMillis();
+        String existing = state.getString(PENDING, "");
+        try {
+            if (PairingLink.read(existing, now).messageKey != null) return existing;
+        } catch (GeneralSecurityException | IOException | IllegalArgumentException ignored) {
+            // A missing or expired invite is replaced when a new one is requested.
+        }
+        String link = PairingLink.newInvite(state.getString(NAME, ""), identity(), now, messageKeys().getPublic());
+        save(state.edit().putString(PENDING, link));
+        return link;
+    }
+
     private void shareInvite() {
         try {
-            String link = state.getString(PENDING, "");
-            try {
-                PairingLink.read(link, System.currentTimeMillis());
-            } catch (GeneralSecurityException | IOException | IllegalArgumentException ignored) {
-                link = PairingLink.newInvite(state.getString(NAME, ""), identity(), System.currentTimeMillis());
-                save(state.edit().putString(PENDING, link));
-            }
-            shareDialog("Davet hazır", "Bu bağlantıyı eklemek istediğin kişiye gönder. "
-                    + "Alıcıdan gelecek kabul bağlantısını CloseCells’te aç.", link);
+            shareDialog("Davet hazır", "Alıcıdan gelecek kabul bağlantısını CloseCells’te aç.", getInvite());
         } catch (GeneralSecurityException | IOException error) {
             notice("Davet oluşturulamadı", "Davet kaydedilemedi. Tekrar dene.");
         }
+    }
+
+    private void inviteByNumber() {
+        EditText field = new EditText(this);
+        field.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
+        field.setHint("+90 5xx xxx xx xx");
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Telefon numarasına davet")
+                .setMessage("Davet SMS olarak hazırlanır. Karşı tarafın daveti kabul etmesi gerekir.")
+                .setView(fieldBox(field)).setNegativeButton("Vazgeç", null)
+                .setPositiveButton("SMS hazırla", null).create();
+        dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(view -> {
+                    String number = field.getText().toString().trim().replaceAll("[ ()-]", "");
+                    if (!number.matches("\\+?[0-9]{7,15}")) {
+                        field.setError("Geçerli bir telefon numarası gir.");
+                        return;
+                    }
+                    try {
+                        String link = getInvite();
+                        Intent sms = new Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number, null));
+                        sms.putExtra("sms_body", link);
+                        startActivity(sms);
+                        dialog.dismiss();
+                    } catch (android.content.ActivityNotFoundException error) {
+                        notice("SMS uygulaması bulunamadı", "Paylaş menüsünden daveti gönderebilirsin.");
+                    } catch (GeneralSecurityException | IOException error) {
+                        notice("Davet oluşturulamadı", "Tekrar dene.");
+                    }
+                }));
+        dialog.show();
+    }
+
+    private void openLink(String link) {
+        if (link.startsWith(MessageLink.PREFIX)) receiveMessage(link);
+        else reviewLink(link);
     }
 
     private void reviewLink(String rawLink) {
@@ -364,8 +429,9 @@ public final class MainActivity extends Activity {
                 notice("Davetin süresi doldu", "Gönderenden yeni bir bağlantı iste.");
                 return;
             }
-            String response = PairingLink.respond(invite, state.getString(NAME, ""), identity());
-            save(state.edit().putString(CONTACT_PREFIX + invite.fingerprint, invite.name));
+            String response = PairingLink.respond(invite, state.getString(NAME, ""), identity(),
+                    invite.messageKey == null ? null : messageKeys().getPublic());
+            save(saveContact(state.edit(), invite));
             showContactList();
             shareDialog("Davet kabul edildi",
                     "İki tarafın da kişiyi görebilmesi için kabul bağlantısını gönderene geri yolla.", response);
@@ -397,12 +463,159 @@ public final class MainActivity extends Activity {
             return;
         }
         try {
-            save(state.edit().putString(CONTACT_PREFIX + response.fingerprint, response.name).remove(PENDING));
+            save(saveContact(state.edit(), response).remove(PENDING));
             showContactList();
             notice("Kişi eklendi", response.name + " artık CloseCells listende.");
         } catch (IOException error) {
             notice("Kişi eklenemedi", "Telefonun depolama alanını kontrol et.");
         }
+    }
+
+    private SharedPreferences.Editor saveContact(SharedPreferences.Editor editor, PairingLink link) {
+        editor.putString(CONTACT_PREFIX + link.fingerprint, link.name);
+        editor.putString(SIGNING + link.fingerprint, Base64.getEncoder().encodeToString(link.signingKey.getEncoded()));
+        if (link.messageKey != null) {
+            editor.putString(ENCRYPTION + link.fingerprint,
+                    Base64.getEncoder().encodeToString(link.messageKey.getEncoded()));
+        }
+        return editor;
+    }
+
+    private String contactName(String person) {
+        return state.getString(CONTACT_PREFIX + person, "");
+    }
+
+    private void confirmDelete(String person) {
+        new AlertDialog.Builder(this).setTitle("Kişiyi sil")
+                .setMessage(contactName(person) + " ve bu telefondaki sohbet geçmişi silinecek.")
+                .setNegativeButton("Vazgeç", null).setPositiveButton("Sil", (dialog, which) -> {
+                    try {
+                        save(state.edit().remove(CONTACT_PREFIX + person).remove(SIGNING + person)
+                                .remove(ENCRYPTION + person).remove(CHAT + person));
+                        renderContacts();
+                    } catch (IOException error) {
+                        notice("Kişi silinemedi", "Telefonun depolama alanını kontrol et.");
+                    }
+                }).show();
+    }
+
+    private JSONArray history(String person) {
+        try {
+            return new JSONArray(state.getString(CHAT + person, "[]"));
+        } catch (JSONException error) {
+            return new JSONArray();
+        }
+    }
+
+    private SharedPreferences.Editor addMessage(SharedPreferences.Editor editor, String person,
+                                                String message, boolean outgoing) throws JSONException {
+        JSONArray existing = history(person);
+        JSONArray limited = new JSONArray();
+        for (int i = Math.max(0, existing.length() - 49); i < existing.length(); i++) {
+            limited.put(existing.get(i));
+        }
+        limited.put(new JSONObject().put("text", message).put("outgoing", outgoing));
+        return editor.putString(CHAT + person, limited.toString());
+    }
+
+    private void showChat(String person) {
+        if (contactName(person).isEmpty()) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(this);
+        TextView transcript = text("", 15, TEXT);
+        StringBuilder lines = new StringBuilder();
+        JSONArray messages = history(person);
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject item = messages.optJSONObject(i);
+            if (item == null) continue;
+            if (lines.length() != 0) lines.append("\n\n");
+            lines.append(item.optBoolean("outgoing") ? "Sen: " : contactName(person) + ": ")
+                    .append(item.optString("text"));
+        }
+        transcript.setText(lines.length() == 0 ? "Henüz mesaj yok." : lines.toString());
+        transcript.setTextIsSelectable(true);
+        scroll.addView(transcript);
+        box.addView(scroll, new LinearLayout.LayoutParams(-1, dp(165)));
+        EditText composer = new EditText(this);
+        composer.setHint("Kısa bir test mesajı yaz");
+        composer.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MessageLink.MAX_BYTES)});
+        box.addView(composer, new LinearLayout.LayoutParams(-1, -2));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(contactName(person)).setView(fieldBox(box))
+                .setNegativeButton("Kapat", null).setNeutralButton("Kişiyi sil", (d, w) -> confirmDelete(person))
+                .setPositiveButton("Mesajı hazırla", null).create();
+        dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(view -> {
+                    if (!state.contains(ENCRYPTION + person)) {
+                        notice("Yeni davet gerekli", "Bu kişiyle iki telefonda da 0.05 davetini tamamlayın.");
+                        return;
+                    }
+                    String message = composer.getText().toString().trim();
+                    try {
+                        String link = MessageLink.create(message, identity(), person,
+                                contactKey(ENCRYPTION, person, "RSA"), System.currentTimeMillis());
+                        save(addMessage(state.edit(), person, message, true));
+                        renderContacts();
+                        dialog.dismiss();
+                        shareDialog("Şifreli mesaj hazır", "Bağlantıyı paylaş. Alıcı CloseCells’te açtığında mesajı görür.", link);
+                    } catch (IOException error) {
+                        composer.setError(error.getMessage());
+                    } catch (GeneralSecurityException | JSONException | IllegalArgumentException error) {
+                        notice("Mesaj hazırlanamadı", "Kişi anahtarı doğrulanamadı. Gerekirse yeniden davet et.");
+                    }
+                }));
+        dialog.show();
+    }
+
+    private void receiveMessage(String raw) {
+        try {
+            long now = System.currentTimeMillis();
+            MessageLink link = MessageLink.read(raw, now);
+            if (!link.recipient.equals(PairingLink.fingerprint(identity().getPublic()))) {
+                throw new IOException("Bu mesaj başka bir telefona ait.");
+            }
+            if (contactName(link.sender).isEmpty() || !state.contains(SIGNING + link.sender)) {
+                throw new IOException("Gönderen listende yok. Önce davet işlemini tamamla.");
+            }
+            if (state.contains(SEEN + link.id)) {
+                showChat(link.sender);
+                return;
+            }
+            String message = link.open(contactKey(SIGNING, link.sender, "EC"), messageKeys().getPrivate());
+            SharedPreferences.Editor editor = state.edit().putLong(SEEN + link.id, link.createdAt);
+            state.getAll().forEach((key, value) -> {
+                if (key.startsWith(SEEN) && value instanceof Long && (Long) value <= now - MessageLink.LIFETIME) {
+                    editor.remove(key);
+                }
+            });
+            save(addMessage(editor, link.sender, message, false));
+            renderContacts();
+            showChat(link.sender);
+        } catch (IOException error) {
+            notice("Mesaj açılamadı", error.getMessage());
+        } catch (GeneralSecurityException | JSONException | IllegalArgumentException error) {
+            notice("Mesaj açılamadı", "Mesaj doğrulanamadı veya eksik kopyalandı.");
+        }
+    }
+
+    private PublicKey contactKey(String prefix, String person, String algorithm) throws GeneralSecurityException {
+        byte[] encoded = Base64.getDecoder().decode(state.getString(prefix + person, ""));
+        return KeyFactory.getInstance(algorithm).generatePublic(new X509EncodedKeySpec(encoded));
+    }
+
+    private KeyPair messageKeys() throws GeneralSecurityException, IOException {
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        KeyStore.Entry saved = store.getEntry(MESSAGE_ALIAS, null);
+        if (saved instanceof KeyStore.PrivateKeyEntry) {
+            KeyStore.PrivateKeyEntry key = (KeyStore.PrivateKeyEntry) saved;
+            return new KeyPair(key.getCertificate().getPublicKey(), key.getPrivateKey());
+        }
+        KeyPairGenerator generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore");
+        generator.initialize(new KeyGenParameterSpec.Builder(MESSAGE_ALIAS, KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(2048).setDigests(KeyProperties.DIGEST_SHA256)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP).build());
+        return generator.generateKeyPair();
     }
 
     private void showContactList() {

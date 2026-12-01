@@ -1,12 +1,10 @@
-# CloseCells 0.04 Android test sürümü
+# CloseCells 0.05 Android test sürümü
 
-Android Studio’da `android` klasörünü açın. Android SDK 35, JDK 17 ve Gradle 8.9 ile `gradle testDebugUnitTest assembleDebug` çalıştırın.
+İki telefona aynı APK’yı kurun. Bu test paketi 0.04’ün yanına kurulur.
 
-## İki telefonla deneme
+1. Telefon A’da **⋮ → Davet bağlantısı → Telefon numarasına SMS daveti** yolunu açın. Telefon B’nin numarasını girin ve SMS uygulamasında gönderin.
+2. B, daveti CloseCells’te açıp kabul bağlantısını A’ya geri yollar. A kabul bağlantısını açıp kişiyi listesine ekler. Mesaj uygulaması bağlantıyı açmıyorsa CloseCells’te **Gelen bağlantıyı yapıştır** seçeneğini kullanın.
+3. A, listedeki kişiye dokunup kısa bir mesaj yazar ve **Mesajı hazırla** seçeneğiyle şifreli bağlantıyı paylaşır. B, bağlantıyı 0.05’te açıp mesajı okur ve aynı yolla yanıtlar.
+4. Bağlantıyı tekrar açınca aynı mesaj yeniden eklenmemelidir. Kişiye basılı tutup **Kişiyi sil** seçeneğini deneyin. İşlem o telefondaki kişi kaydını ve sohbetini siler.
 
-1. Aynı test APK’sını iki Android telefona kurun. A telefonunda **⋮ → Davet bağlantısı → Davet oluştur veya paylaş** yolunu izleyin. Görünen adı girip bağlantıyı B’ye gönderin.
-2. B telefonunda bağlantıyı CloseCells’te açın. Mesaj uygulaması bağlantıyı tıklanabilir göstermiyorsa tamamını kopyalayıp **⋮ → Davet bağlantısı → Gelen bağlantıyı yapıştır** ekranına aktarın. **Daveti kabul et** seçeneğini seçin, görünen adınızı girin ve oluşan kabul bağlantısını A’ya geri gönderin.
-3. A telefonunda kabul bağlantısını aynı biçimde açın ve **Kişiyi ekle** seçeneğine dokunun. Her iki telefonda da karşı tarafın adı kişi listesinde görünmelidir.
-4. A telefonunda aynı kabul bağlantısını tekrar açın. İkinci kişi kaydı oluşmamalıdır. İki uygulamayı yeniden açıp kayıtların kaldığını kontrol edin.
-
-Bu sürüm bağlantıları paylaşım uygulaması üzerinden taşır ve cihaz kimliklerini yerel kişi listesine kaydeder. Bağlantının kimden geldiğini paylaşım kanalından doğrulayın. CloseCells içinden mesaj gönderme ve sürüm indirme QR kodu henüz yoktur. 0.04 test APK’sı 0.03 ile yan yana kurulabilen ayrı paket kimliği kullanır.
+Numara, SMS uygulamasındaki alıcıyı doldurur. Eşleşme davet ve kabul akışıyla tamamlanır. İlk mesaj denemesinde başka bir uygulama şifreli bağlantıyı taşır. CloseCells sohbet kaydı cihazda yerel olarak tutulur. Android Studio’da `android` dizininden `gradle testDebugUnitTest assembleDebug` çalıştırılabilir.

@@ -1,0 +1,112 @@
+package com.closecells.app;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.spec.MGF1ParameterSpec;
+import java.util.Base64;
+import java.util.UUID;
+import javax.crypto.Cipher;
+import javax.crypto.spec.OAEPParameterSpec;
+import javax.crypto.spec.PSource;
+
+final class MessageLink {
+    static final String PREFIX = "closecells://mesaj/";
+    static final int MAX_BYTES = 160;
+    static final long LIFETIME = 7 * 24 * 60 * 60 * 1000L;
+    private static final Base64.Encoder ENCODER = Base64.getUrlEncoder().withoutPadding();
+    private static final Base64.Decoder DECODER = Base64.getUrlDecoder();
+    private static final OAEPParameterSpec OAEP = new OAEPParameterSpec("SHA-256", "MGF1",
+            MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT);
+
+    final String sender;
+    final String recipient;
+    final String id;
+    final long createdAt;
+    private final byte[] payload;
+    private final byte[] signature;
+    private final byte[] encrypted;
+
+    private MessageLink(String sender, String recipient, String id, long createdAt,
+                        byte[] payload, byte[] signature, byte[] encrypted) {
+        this.sender = sender;
+        this.recipient = recipient;
+        this.id = id;
+        this.createdAt = createdAt;
+        this.payload = payload;
+        this.signature = signature;
+        this.encrypted = encrypted;
+    }
+
+    static String create(String text, KeyPair signing, String recipient, PublicKey encryption, long now)
+            throws IOException, GeneralSecurityException {
+        byte[] plaintext = text.getBytes(StandardCharsets.UTF_8);
+        if (text.trim().isEmpty() || plaintext.length > MAX_BYTES) {
+            throw new IOException("Kısa bir test mesajı yaz. Üst sınır 160 bayt.");
+        }
+        Cipher cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+        cipher.init(Cipher.ENCRYPT_MODE, encryption, OAEP);
+        byte[] encrypted = cipher.doFinal(plaintext);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            out.writeByte(1);
+            out.writeUTF(PairingLink.fingerprint(signing.getPublic()));
+            out.writeUTF(recipient);
+            out.writeUTF(UUID.randomUUID().toString());
+            out.writeLong(now);
+            out.write(encrypted);
+        }
+        byte[] payload = bytes.toByteArray();
+        Signature signature = Signature.getInstance("SHA256withECDSA");
+        signature.initSign(signing.getPrivate());
+        signature.update(payload);
+        return PREFIX + ENCODER.encodeToString(payload) + "." + ENCODER.encodeToString(signature.sign());
+    }
+
+    static MessageLink read(String link, long now) throws IOException {
+        if (!link.startsWith(PREFIX) || link.length() > 2048) throw new IOException("Geçersiz mesaj bağlantısı.");
+        String[] parts = link.substring(PREFIX.length()).split("\\.", -1);
+        if (parts.length != 2) throw new IOException("Eksik mesaj bağlantısı.");
+        byte[] payload = DECODER.decode(parts[0]);
+        byte[] signature = DECODER.decode(parts[1]);
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            int version = in.readUnsignedByte();
+            String sender = in.readUTF();
+            String recipient = in.readUTF();
+            String id = in.readUTF();
+            long createdAt = in.readLong();
+            if (version != 1 || !sender.matches("[A-Za-z0-9_-]{43}") ||
+                    !recipient.matches("[A-Za-z0-9_-]{43}") || !UUID.fromString(id).toString().equals(id) ||
+                    in.available() != 256 || signature.length < 8 || signature.length > 80) {
+                throw new IOException("Geçersiz mesaj bağlantısı.");
+            }
+            if (createdAt <= now - LIFETIME || createdAt > now + 5 * 60 * 1000L) {
+                throw new IOException("Mesajın süresi dolmuş veya cihaz saati farklı.");
+            }
+            byte[] encrypted = new byte[256];
+            in.readFully(encrypted);
+            return new MessageLink(sender, recipient, id, createdAt, payload, signature, encrypted);
+        }
+    }
+
+    String open(PublicKey senderKey, PrivateKey recipientKey) throws GeneralSecurityException, IOException {
+        if (!sender.equals(PairingLink.fingerprint(senderKey))) throw new IOException("Gönderen eşleşmedi.");
+        Signature verifier = Signature.getInstance("SHA256withECDSA");
+        verifier.initVerify(senderKey);
+        verifier.update(payload);
+        if (!verifier.verify(signature)) throw new IOException("Mesaj imzası doğrulanamadı.");
+        Cipher cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+        cipher.init(Cipher.DECRYPT_MODE, recipientKey, OAEP);
+        byte[] plaintext = cipher.doFinal(encrypted);
+        if (plaintext.length == 0 || plaintext.length > MAX_BYTES) throw new IOException("Geçersiz mesaj uzunluğu.");
+        return new String(plaintext, StandardCharsets.UTF_8);
+    }
+}
