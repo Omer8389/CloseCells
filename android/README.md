@@ -1,10 +1,25 @@
-# CloseCells 0.12 Android test sürümü
+# CloseCells 0.13 — internet bağlantısı test adayı
 
-0.12 önceki test uygulamalarının yanına kurulur. İki telefonda da 0.12'yi açın ve ilk daveti aynı Wi-Fi ağında tamamlayın.
+Paket kimliği 0.12 ile aynı: com.closecells.app.relaysetuptest; sürüm kodu 13. Aynı imzayla derlenirse güncellenebilir. İmza uyuşmazsa mevcut uygulamayı kaldırmayın.
 
-1. İki telefona da özel **CloseCells-0.11-Internet-Ayarlari.txt** dosyasını indirin.
-2. **⋮ → Ayarlar → İnternet aktarımı → Ayar dosyasını aç** yolundan dosyayı seçin. Uygulama kendi cihaz anahtarıyla HTTPS bağlantısını sınar ve başarılı olursa ayarları kaydeder.
-3. Her iki cihazda **Aktarıcı bağlı** bildirimini doğrulayın. Bağlantı hatası görünürse anahtarı veya cihaz tanıtım bilgilerini paylaşmadan yalnızca hata metnini kaydedin.
-4. Wi-Fi'ı kapatıp mobil veriyle iki yönde mesaj gönderin ve teslim onayını kontrol edin.
+## Değişiklikler
+- HTTPS aktarımı yerel UDP soketi ve Wi-Fi kilitlerinden bağımsız başlatılır.
+- Varsayılan ağ değişince gönderim ve HTTPS senkronizasyonu yeniden tetiklenir; devam eden HTTPS işlemi bitince bekleyen tetikleme çalışır.
+- Kapalı yerel soket yeniden açılabilir; CPU kilidi yerel ağdan ayrıdır. Android pil/Doze kısıtları geçerlidir.
+- Gelen mesaj önünde ↓, giden mesaj önünde ↑↑ gösterilir. Oklar teslim onayı değildir; mevcut imzalı teslim onayı korunur.
 
-Yerel ağ üzerinden mesajlaşma ve davetler 0.11 ile aynı protokolü kullanır. İnternet aktarım ayarları isteğe bağlıdır.
+## Cihaz kabulü
+Her iki cihazda aynı imzalı aday kurulduktan sonra mevcut özel internet ayar dosyasını doğrulayın. Her testi çift yönlü ve benzersiz mesajlarla gerçekleştirin; alıcıda tek kopya, gönderende doğrulanmış teslim durumu arayın.
+1. Aynı Wi-Fi.
+2. Farklı internetli Wi-Fi ağları.
+3. Wi-Fi ↔ mobil internet.
+4. Mobil ↔ mobil.
+5. Farklı operatörler.
+6. Gönderim sırasında Wi-Fi/mobil veri geçişi.
+7. Ekran kapalıyken önceki senaryolar.
+8. Ağ kesintisi sonrası kuyruktaki mesajların tekrarsız teslimi.
+
+Hata durumunda bağlantı türü, test zamanı, uygulamanın hata metni, teslim durumu ve Android sürümünü kaydedin. Aile anahtarını, özel mesajları ve cihaz anahtarlarını GitHub'a veya loglara yazmayın.
+
+## Sınırlar
+Bu bir kaynak kod adayıdır. Derleme, aynı imzalı APK, canlı röle erişimi ve gerçek telefon kabulü henüz doğrulanmadı. Mobil internet sorununun kesin nedeni belirlenmedi. iOS arka plan davranışı ayrıca doğrulanacaktır.
