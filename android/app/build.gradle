@@ -7,11 +7,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.closecells.app.deliverytest'
+        applicationId 'com.closecells.app.chattest'
         minSdk 26
         targetSdk 34
-        versionCode 9
-        versionName '0.09-test'
+        versionCode 10
+        versionName '0.10-test'
     }
 
     compileOptions {

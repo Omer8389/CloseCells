@@ -59,7 +59,8 @@ public final class MainActivity extends Activity {
     private static final String ACCEPTED = "accept.confirmed.";
     private final Runnable sendAcceptances = this::transmitAcceptances;
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private AlertDialog activeChat;
+    private boolean resumed;
+    private static final int PICK_ATTACHMENT = 52;
     private String activePerson;
     private LinearLayout activeTranscript;
 
@@ -78,6 +79,10 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         showHome();
         if (savedInstanceState == null) handleLaunch(getIntent());
+        else {
+            String restored = savedInstanceState.getString("open-chat");
+            if (restored != null) showChat(restored);
+        }
     }
 
     @Override
@@ -116,11 +121,14 @@ public final class MainActivity extends Activity {
             receiveFrame(frame, source);
         }
 
-        @Override public boolean messageArrived(String person) {
+        @Override public void messageArrived(String person) {
             updateChat(person);
+        }
+
+        @Override public boolean isChatVisible(String person) {
             android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
             android.app.KeyguardManager keyguard = getSystemService(android.app.KeyguardManager.class);
-            return person.equals(activePerson) && power.isInteractive() && !keyguard.isKeyguardLocked();
+            return resumed && person.equals(activePerson) && power.isInteractive() && !keyguard.isKeyguardLocked();
         }
     };
 
@@ -135,6 +143,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (activePerson != null && localMessages.isChatVisible(activePerson)) {
+            MessageService.markRead(state, activePerson);
+            updateChat(activePerson);
+        }
         if (android.os.Build.VERSION.SDK_INT >= 33 && Intent.ACTION_MAIN.equals(getIntent().getAction())
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                    != android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -142,6 +155,33 @@ public final class MainActivity extends Activity {
             state.edit().putBoolean("notification-permission-asked", true).apply();
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 81);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        state.putString("open-chat", activePerson);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (activePerson == null) {
+            super.onBackPressed();
+        } else {
+            exitChat();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == 81) MessageService.refreshBadge();
     }
 
     @Override
@@ -154,6 +194,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_ATTACHMENT && result == RESULT_OK) {
+            notice("Ek seçildi", "Bu test sürümünde ekler henüz gönderilemiyor.");
+            return;
+        }
         if (request != OPEN_INVITATION || result != RESULT_OK || data == null || data.getData() == null) return;
         readInvitation(data.getData());
     }
@@ -175,6 +219,8 @@ public final class MainActivity extends Activity {
     }
 
     private void showHome() {
+        activePerson = null;
+        activeTranscript = null;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(SURFACE);
@@ -325,6 +371,17 @@ public final class MainActivity extends Activity {
             summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
             labels.addView(summary);
             row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+            int unread = MessageService.unread(state, person);
+            if (unread > 0) {
+                TextView badge = text(Integer.toString(unread), 12, Color.WHITE);
+                badge.setTypeface(null, Typeface.BOLD);
+                badge.setGravity(Gravity.CENTER);
+                badge.setMinWidth(dp(26));
+                badge.setPadding(dp(6), 0, dp(6), 0);
+                badge.setBackground(surface(FOREST, 14));
+                badge.setContentDescription(unread + " okunmamış mesaj");
+                row.addView(badge, new LinearLayout.LayoutParams(-2, dp(26)));
+            }
             row.setBackground(ripple(Color.TRANSPARENT, 12));
             row.setFocusable(true);
             row.setOnClickListener(view -> showChat(person));
@@ -595,7 +652,7 @@ public final class MainActivity extends Activity {
     }
 
     private void revealPairedContact(String person) {
-        if (activeChat == null) showContactList();
+        if (activePerson == null) showContactList();
         else updateChat(person);
     }
 
@@ -625,7 +682,9 @@ public final class MainActivity extends Activity {
                         save(state.edit().remove(CONTACT_PREFIX + person).remove(SIGNING + person)
                                 .remove(ENCRYPTION + person).remove(ChatHistory.PREFIX + person));
                         state.edit().remove(MessageService.PEER + person).apply();
-                        renderContacts();
+                        MessageService.markRead(state, person);
+                        if (person.equals(activePerson)) exitChat();
+                        else renderContacts();
                     } catch (IOException error) {
                         notice("Kişi silinemedi", "Telefonun depolama alanını kontrol et.");
                     }
@@ -648,7 +707,7 @@ public final class MainActivity extends Activity {
             bubble.setPadding(dp(11), dp(7), dp(11), dp(7));
             bubble.setBackground(ripple(outgoing ? MINT : Color.rgb(227, 237, 249), 14));
             TextView body = text(item.optString("text"), 16, TEXT);
-            body.setMaxWidth(Math.min(dp(225), getResources().getDisplayMetrics().widthPixels / 2));
+            body.setMaxWidth(Math.min(dp(320), getResources().getDisplayMetrics().widthPixels * 7 / 10));
             bubble.addView(body);
             long time = item.optLong("time");
             String detail = time > 0 ? formatter.format(new java.util.Date(time)) : "";
@@ -686,70 +745,188 @@ public final class MainActivity extends Activity {
 
     private void showChat(String person) {
         if (contactName(person).isEmpty()) return;
-        if (activeChat != null) activeChat.dismiss();
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
+        activePerson = person;
+        if (localMessages.isChatVisible(person)) MessageService.markRead(state, person);
+        LinearLayout main = new LinearLayout(this);
+        main.setOrientation(LinearLayout.VERTICAL);
+        main.setBackgroundColor(SURFACE);
+        main.addView(chatHeader(person), new LinearLayout.LayoutParams(-1, dp(62)));
+
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setPadding(dp(14), dp(14), dp(14), dp(8));
         LinearLayout transcript = new LinearLayout(this);
         transcript.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(transcript, new ScrollView.LayoutParams(-1, -2));
-        box.addView(scroll, new LinearLayout.LayoutParams(-1, dp(205)));
-        redrawTranscript(person, transcript);
+        main.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.VERTICAL);
+        bottom.setPadding(dp(10), dp(5), dp(10), dp(9));
+        bottom.setBackgroundColor(Color.WHITE);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.BOTTOM);
+        row.setBackground(surface(SEARCH_FILL, 20));
+        row.setPadding(dp(3), dp(1), dp(3), dp(1));
         EditText composer = new EditText(this);
         composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 | android.text.InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
         composer.setMaxLines(4);
+        composer.setMinHeight(dp(48));
+        composer.setTextColor(TEXT);
+        composer.setTextSize(16);
+        composer.setPadding(dp(10), dp(8), dp(8), dp(8));
+        composer.setBackgroundColor(Color.TRANSPARENT);
         composer.setHint("Mesaj yaz");
         composer.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MessageLink.MAX_BYTES)});
-        box.addView(composer, new LinearLayout.LayoutParams(-1, -2));
-        TextView status = text("Mesajlar aynı Wi-Fi ağında iletilir.", 13, MUTED);
-        box.addView(status);
-        AlertDialog dialog = new AlertDialog.Builder(this).setCustomTitle(chatHeader(person)).setView(fieldBox(box))
-                .setNegativeButton("Kapat", null).setNeutralButton("Kişiyi sil", (d, w) -> confirmDelete(person))
-                .setPositiveButton("Gönder", null).create();
-        activeChat = dialog;
-        activePerson = person;
+        row.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageButton attachments = chatIcon(R.drawable.ic_attachment, "Ekler", FOREST, Color.TRANSPARENT,
+                this::showAttachments);
+        row.addView(attachments, new LinearLayout.LayoutParams(dp(45), dp(48)));
+        TextView status = text("", 12, MUTED);
+        status.setPadding(dp(7), 0, dp(7), 0);
+        ImageButton send = chatIcon(R.drawable.ic_send_chat, "Gönder", FOREST, MINT,
+                () -> sendChat(person, composer, status));
+        row.addView(send, new LinearLayout.LayoutParams(dp(45), dp(48)));
+        bottom.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        bottom.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        main.addView(bottom, new LinearLayout.LayoutParams(-1, -2));
+
         activeTranscript = transcript;
-        dialog.setOnDismissListener(unused -> {
-            if (activeChat == dialog) {
-                activeChat = null;
-                activePerson = null;
-                activeTranscript = null;
-            }
-        });
-        dialog.setOnShowListener(unused -> {
-            Button send = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            send.setOnClickListener(view -> sendChat(person, composer, status));
-        });
-        dialog.show();
+        getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        setContentView(main);
+        main.setFocusableInTouchMode(true);
+        main.requestFocus();
+        redrawTranscript(person, transcript);
+    }
+
+    private void exitChat() {
+        View window = getWindow().getDecorView();
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(window.getWindowToken(), 0);
+        showHome();
     }
 
     private View chatHeader(String person) {
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPaddingRelative(dp(22), dp(10), dp(10), dp(3));
-        TextView title = text(contactName(person), 20, TEXT);
+        header.setPaddingRelative(dp(5), 0, dp(7), 0);
+        header.setBackgroundColor(FOREST);
+        ImageButton back = chatIcon(R.drawable.ic_chat_back, "Sohbetlere dön", Color.WHITE,
+                Color.TRANSPARENT, this::exitChat);
+        header.addView(back, new LinearLayout.LayoutParams(dp(45), dp(48)));
+        TextView title = text(contactName(person), 20, Color.WHITE);
         title.setTypeface(null, Typeface.BOLD);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         header.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
         callButton(header, R.drawable.ic_voice, "Sesli arama");
         callButton(header, R.drawable.ic_video_call, "Görüntülü arama");
+        ImageButton more = chatIcon(R.drawable.ic_more, "Sohbet seçenekleri", Color.WHITE,
+                Color.TRANSPARENT, null);
+        more.setOnClickListener(view -> {
+            PopupMenu menu = new PopupMenu(this, more);
+            menu.getMenu().add("Kişiyi sil").setOnMenuItemClickListener(item -> {
+                confirmDelete(person);
+                return true;
+            });
+            menu.show();
+        });
+        header.addView(more, new LinearLayout.LayoutParams(dp(40), dp(48)));
         return header;
     }
 
-    private void callButton(LinearLayout header, int icon, String label) {
+    private ImageButton chatIcon(int icon, String label, int tint, int background, Runnable tap) {
         ImageButton button = new ImageButton(this);
         button.setImageResource(icon);
-        button.setColorFilter(FOREST);
-        button.setBackground(ripple(Color.TRANSPARENT, 12));
+        button.setColorFilter(tint);
+        button.setBackground(ripple(background, 16));
         button.setPadding(0, 0, 0, 0);
         button.setContentDescription(label);
         button.setTooltipText(label);
-        button.setOnClickListener(view -> notice(label, "Arama özelliği bu test sürümünde henüz etkin değil."));
+        if (tap != null) button.setOnClickListener(view -> tap.run());
+        return button;
+    }
+
+    private void callButton(LinearLayout header, int icon, String label) {
+        ImageButton button = chatIcon(icon, label, Color.WHITE, Color.TRANSPARENT,
+                () -> notice(label, "Arama özelliği bu test sürümünde henüz etkin değil."));
         header.addView(button, new LinearLayout.LayoutParams(dp(45), dp(48)));
+    }
+
+    private void showAttachments() {
+        View focused = getCurrentFocus();
+        if (focused != null) getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(focused.getWindowToken(), 0);
+        android.app.Dialog sheet = new android.app.Dialog(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), dp(14), dp(16), dp(18));
+        content.setBackground(surface(Color.WHITE, 24));
+        TextView title = text("Sohbete ekle", 18, TEXT);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setPadding(dp(8), 0, 0, dp(7));
+        content.addView(title);
+        LinearLayout first = new LinearLayout(this);
+        LinearLayout second = new LinearLayout(this);
+        content.addView(first);
+        content.addView(second);
+        attachmentTile(first, sheet, "Galeri", R.drawable.ic_attach_gallery, 0xFFE1EDF9,
+                () -> pickAttachment(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")));
+        attachmentTile(first, sheet, "Kamera", R.drawable.ic_attach_camera, 0xFFF6E4EC,
+                () -> pickAttachment(new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)));
+        attachmentTile(first, sheet, "Konum", R.drawable.ic_attach_location, 0xFFDAF3E7,
+                () -> notice("Konum", "Konum paylaşımı henüz etkin değil."));
+        attachmentTile(second, sheet, "Kişi", R.drawable.ic_attach_person, 0xFFE1EDF9,
+                () -> pickAttachment(new Intent(Intent.ACTION_PICK, android.provider.ContactsContract.Contacts.CONTENT_URI)));
+        attachmentTile(second, sheet, "Belge", R.drawable.ic_attach_document, 0xFFEAE3F6,
+                () -> pickAttachment(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")));
+        attachmentTile(second, sheet, "Oyun", R.drawable.ic_attach_game, 0xFFF7EDD8,
+                () -> notice("Oyun", "Sohbet oyunları henüz etkin değil."));
+        sheet.setContentView(content);
+        sheet.show();
+        android.view.Window window = sheet.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawableResource(android.R.color.transparent);
+            window.setGravity(Gravity.BOTTOM);
+            window.setLayout(-1, -2);
+        }
+    }
+
+    private void attachmentTile(LinearLayout row, android.app.Dialog sheet, String label,
+                                int icon, int color, Runnable tap) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setFocusable(true);
+        tile.setContentDescription(label);
+        tile.setBackground(ripple(Color.TRANSPARENT, 16));
+        ImageView picture = new ImageView(this);
+        picture.setImageResource(icon);
+        picture.setColorFilter(FOREST);
+        picture.setPadding(dp(10), dp(10), dp(10), dp(10));
+        picture.setBackground(surface(color, 15));
+        tile.addView(picture, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView caption = text(label, 13, TEXT);
+        caption.setGravity(Gravity.CENTER);
+        tile.addView(caption, new LinearLayout.LayoutParams(-1, dp(24)));
+        row.addView(tile, new LinearLayout.LayoutParams(0, dp(83), 1));
+        tile.setOnClickListener(view -> {
+            sheet.dismiss();
+            tap.run();
+        });
+    }
+
+    private void pickAttachment(Intent intent) {
+        try {
+            startActivityForResult(intent, PICK_ATTACHMENT);
+        } catch (android.content.ActivityNotFoundException unavailable) {
+            notice("Ek seçilemedi", "Bu telefonda uygun bir uygulama bulunamadı.");
+        }
     }
 
     private void sendChat(String person, EditText composer, TextView status) {

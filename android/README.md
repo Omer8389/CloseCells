@@ -1,10 +1,9 @@
-# CloseCells 0.09 Android test sürümü
+# CloseCells 0.10 Android test sürümü
 
-0.09, önceki test uygulamalarının yanına kurulur. Her iki telefonda da 0.09'u açıp aynı Wi-Fi ağında yeniden eşleştirin. Bildirim iznini verin.
+0.10 önceki test uygulamalarının yanına kurulur. İki telefonda da 0.10'u açın, aynı Wi-Fi ağında eşleştirin ve bildirim iznini verin.
 
-1. B'nin ekranını kilitleyin. A'dan **Merhaba 👋** gönderin. A'da **Bekliyor** durumunun **Teslim edildi** olarak değişmesini ve B'de bildirimi kontrol edin. Testi ekran bir süre kapalı kaldıktan sonra tekrarlayın.
-2. B'yi geçici olarak Wi-Fi'dan ayırın. A'dan mesaj yazın. B yeniden aynı ağa bağlandığında mesaj bir kez görünmeli ve A'da teslim durumu güncellenmelidir.
-3. Gelen ve giden mesajların ayrı renklerde olduğunu ve her birinde tarih/saat göründüğünü kontrol edin.
-4. Bir gelen ve bir giden mesajı uzun basıp **Sil** ile kaldırın. Silme yalnızca kullanılan telefondaki sohbeti etkiler. Henüz gönderim kuyruğundaki mesaj silinirse yeni gönderim denemeleri durur.
-
-Gönderim kuyruğu cihazda saklanır. Yerel bağlantı servisi etkin kaldığı sürece aynı ağdaki alıcılara yeniden gönderim denenir. Teslim işareti alıcının imzalı onayından sonra görünür. Android derin uyku ve üreticinin arka plan kısıtlamaları ağ erişimini durdurabilir. Gerekirse CloseCells'in bağlantı bildirimindeki **Pil ayarları** kısayolundan ayarları kontrol edin.
+1. Bir kişiye dokunun. Sohbet tam ekran açılmalı; üstte geri, sesli/görüntülü arama ve sohbet menüsü; altta mesaj kutusu, ekler ve gönder düğmesi görünmelidir.
+2. Açık olmayan bir sohbete iki mesaj gönderin. Alıcıda okunmamış sayı kişi satırında ve bildirimde 2 olmalıdır. Sayısal rozet destekleyen Android başlatıcıları uygulama simgesine bu sayıyı yansıtır. Alıcı sohbeti açınca sayı temizlenmelidir.
+3. İkinci bir sohbet okunmamışsa birincisini açmak yalnızca birincinin sayısını temizlemelidir.
+4. Mesaj kutusunun yanındaki ekler simgesinden **Galeri, Kamera, Konum, Kişi, Belge, Oyun** panelini açın. Galeri, kamera, kişi ve belge için sistem seçicileri açılır. Ek gönderimi ve oyunlar bu sürümde etkin değildir.
+5. Alıcı ekranı kilitliyken mesaj ve teslim onayını tekrar kontrol edin. Bir mesajı uzun basarak silme işlemini de doğrulayın.

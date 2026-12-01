@@ -33,6 +33,9 @@ public final class MessageService extends Service {
     private static final String SERVICE_CHANNEL = "closecells-local-service";
     private static final String MESSAGE_CHANNEL = "closecells-new-messages";
     private static final int SERVICE_ID = 180;
+    private static final int UNREAD_ID = 181;
+    private static final String UNREAD = "unread.";
+    private static final String LAST_UNREAD = "unread-time.";
     static final String OUTBOX = "outbox.";
     static final String PEER = "peer.";
     private static final String BATTERY = "com.closecells.app.BATTERY";
@@ -46,7 +49,8 @@ public final class MessageService extends Service {
     interface Observer {
         void ready();
         void control(String frame, InetSocketAddress source);
-        boolean messageArrived(String person);
+        void messageArrived(String person);
+        boolean isChatVisible(String person);
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -75,11 +79,14 @@ public final class MessageService extends Service {
         running = this;
         state = getSharedPreferences("closecells", MODE_PRIVATE);
         notifications = getSystemService(NotificationManager.class);
-        notifications.createNotificationChannel(new NotificationChannel(
-                SERVICE_CHANNEL, "Yerel bağlantı", NotificationManager.IMPORTANCE_LOW));
+        NotificationChannel connection = new NotificationChannel(
+                SERVICE_CHANNEL, "Yerel bağlantı", NotificationManager.IMPORTANCE_LOW);
+        connection.setShowBadge(false);
+        notifications.createNotificationChannel(connection);
         NotificationChannel messages = new NotificationChannel(
                 MESSAGE_CHANNEL, "Yeni mesajlar", NotificationManager.IMPORTANCE_DEFAULT);
         messages.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        messages.setShowBadge(true);
         notifications.createNotificationChannel(messages);
     }
 
@@ -90,6 +97,7 @@ public final class MessageService extends Service {
             return START_NOT_STICKY;
         }
         startForeground(SERVICE_ID, serviceNotification());
+        refreshUnread(false);
         if (network == null) {
             try {
                 network = new LocalTransport((frame, source) -> main.post(() -> receive(frame, source)));
@@ -219,9 +227,12 @@ public final class MessageService extends Service {
                         editor.remove(name);
                     }
                 });
+                boolean visible = observer != null && observer.isChatVisible(link.sender);
+                if (!visible) editor.putInt(UNREAD + link.sender, unread(state, link.sender) + 1)
+                        .putLong(LAST_UNREAD + link.sender, now);
                 if (!ChatHistory.append(state, editor, link.sender, text, false, link).commit()) return;
-                boolean visible = observer != null && observer.messageArrived(link.sender);
-                if (!visible) notifyMessage(link.sender, person);
+                if (observer != null) observer.messageArrived(link.sender);
+                if (!visible) refreshUnread(true);
             }
             String ack = DeliveryReceipt.create(link, DeviceKeys.identity().getPrivate());
             new Thread(() -> {
@@ -257,18 +268,54 @@ public final class MessageService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    private void notifyMessage(String id, String person) {
+    static int unread(SharedPreferences state, String person) {
+        return state.getInt(UNREAD + person, 0);
+    }
+
+    static void markRead(SharedPreferences state, String person) {
+        if (unread(state, person) == 0) return;
+        state.edit().remove(UNREAD + person).remove(LAST_UNREAD + person).apply();
+        if (running != null) running.refreshUnread(false);
+    }
+
+    static void refreshBadge() {
+        if (running != null) running.refreshUnread(false);
+    }
+
+    private void refreshUnread(boolean newArrival) {
+        int total = 0;
+        String latest = null;
+        long latestTime = -1;
+        for (java.util.Map.Entry<String, ?> item : state.getAll().entrySet()) {
+            if (!item.getKey().startsWith(UNREAD) || !(item.getValue() instanceof Integer)) continue;
+            String person = item.getKey().substring(UNREAD.length());
+            int count = (Integer) item.getValue();
+            if (count <= 0 || !state.contains("contact." + person)) continue;
+            total += count;
+            long received = state.getLong(LAST_UNREAD + person, 0);
+            if (received > latestTime) {
+                latestTime = received;
+                latest = person;
+            }
+        }
+        if (total == 0) {
+            notifications.cancel(UNREAD_ID);
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) return;
+        String summary = total + " okunmamış mesaj";
         Notification publicVersion = new Notification.Builder(this, MESSAGE_CHANNEL)
                 .setSmallIcon(R.drawable.ic_message_notification)
-                .setContentTitle("CloseCells").setContentText("Yeni mesaj").build();
+                .setContentTitle("CloseCells").setContentText(summary).build();
         Notification notification = new Notification.Builder(this, MESSAGE_CHANNEL)
                 .setSmallIcon(R.drawable.ic_message_notification)
-                .setContentTitle(person).setContentText("Yeni CloseCells mesajı")
+                .setContentTitle("CloseCells").setContentText(summary).setNumber(total)
+                .setBadgeIconType(Notification.BADGE_ICON_SMALL)
+                .setOnlyAlertOnce(!newArrival)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(publicVersion)
-                .setContentIntent(openChat(id)).setAutoCancel(true).build();
-        notifications.notify(id, 181, notification);
+                .setContentIntent(openChat(latest)).setAutoCancel(false).build();
+        notifications.notify(UNREAD_ID, notification);
     }
 
     @Override
