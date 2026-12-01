@@ -1,10 +1,9 @@
-# CloseCells 0.06 Android test sürümü
+# CloseCells 0.07 Android test sürümü
 
-İki telefona aynı APK’yı kurup CloseCells 0.06’yı açın. Test sürümü önceki sürümlerin yanına kurulur ve kendi kişi listesine sahiptir.
+1. Her iki telefona 0.07 test APK’sını kurun. Aynı Wi-Fi ağına bağlanın ve CloseCells’i açın.
+2. A telefonunda **⋮ → Davet bağlantısı → Davet paylaş** yolundan WhatsApp’ı seçin ve dosyayı B’ye yollayın. Gönderdikten sonra A’da CloseCells’e dönün.
+3. B telefonunda dosyaya dokunun. Android uygulama sorarsa **CloseCells 0.07**’yi seçin. WhatsApp dosyayı doğrudan açamazsa **Paylaş → CloseCells 0.07** veya CloseCells’te **Davet dosyasını aç** yolunu kullanın.
+4. Gönderenin adı gösterildiğinde B’de **Kabul et**’e dokunun. İlk açılışta kendi görünen adınızı aynı ekranda yazabilirsiniz. Her iki listede kişi otomatik görünmelidir.
+5. Bir kişiye dokunup **Merhaba 👋** yazın ve **Gönder**’e basın. Alıcıda mesaj, gönderende **Teslim edildi** görünmelidir.
 
-1. A telefonunda **⋮ → Davet bağlantısı → Davet paylaş** yoluyla WhatsApp veya başka bir mesaj uygulaması seçin ve davet belgesini gönderin.
-2. B telefonunda dosyayı **Paylaş → CloseCells 0.06** ile açın. Bu seçenek çıkmazsa belgeyi indirip CloseCells’te **⋮ → Davet bağlantısı → Davet veya kabul dosyasını aç** ile seçin. Gönderenin adıyla gelen daveti kabul edin ve oluşan kabul belgesini A’ya geri yollayın.
-3. A, kabul belgesini aynı menüden açıp B’yi listesine ekler.
-4. İki cihazı aynı Wi-Fi ağına bağlayın ve CloseCells’i ekranda açık tutun. Kişiye dokunup klavyeden örneğin **Merhaba 👋** yazın ve **Gönder**’e basın. B’de mesaj ve emoji görünmeli, A’da **Teslim edildi** yazmalıdır. Aynı denemeyi ters yönde yapın.
-
-Yerel ağın cihazlar arası trafiğe izin vermesi gerekir. Farklı ağlar ve arka plan teslimi bu paketin kapsamında değildir. Klavyenin Unicode emojileri desteklenir. Test mesajının sınırı 160 UTF-8 bayttır. Android Studio’da `android` dizininden `gradle testDebugUnitTest assembleDebug` çalıştırılabilir.
+Davet ve mesaj onayı uygulama açıkken aynı yerel ağ üzerinden iletilir. Davet belgesi Android’in dosya yönlendirmesini kullanır. WhatsApp’ın Android’e aktardığı dosya URI’si uzantıyı içermiyorsa doğrudan açma seçeneği görünmeyebilir. Test uygulaması önceki sürümlerin yanına kurulur ve ayrı kişi verisi tutar.

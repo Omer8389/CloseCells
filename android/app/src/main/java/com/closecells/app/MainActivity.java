@@ -67,6 +67,9 @@ public final class MainActivity extends Activity {
 
     private static final int OPEN_INVITATION = 41;
     private static final int ATTEMPTS = 5;
+    private static final String ACCEPT_OUT = "accept.out.";
+    private static final String ACCEPTED = "accept.confirmed.";
+    private final Runnable sendAcceptances = this::transmitAcceptances;
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final java.util.Map<String, Outgoing> drafts = new java.util.HashMap<>();
     private LocalTransport transport;
@@ -113,8 +116,13 @@ public final class MainActivity extends Activity {
     }
 
     private void openSharedInvitation(Intent intent) {
-        if (!Intent.ACTION_SEND.equals(intent.getAction())) return;
-        Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            uri = intent.getData();
+        } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            android.os.Parcelable stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (stream instanceof Uri) uri = (Uri) stream;
+        }
         if (uri != null && "content".equals(uri.getScheme())) readInvitation(uri);
     }
 
@@ -124,6 +132,7 @@ public final class MainActivity extends Activity {
         try {
             transport = new LocalTransport((frame, source) ->
                     runOnUiThread(() -> receiveFrame(frame, source)));
+            handler.post(sendAcceptances);
         } catch (SocketException error) {
             transport = null;
         }
@@ -132,6 +141,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        handler.removeCallbacks(sendAcceptances);
         if (transport != null) transport.close();
         transport = null;
     }
@@ -152,7 +162,7 @@ public final class MainActivity extends Activity {
             } catch (IOException | SecurityException error) {
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
-                        notice("Davet açılamadı", "CloseCells davet veya kabul dosyasını seç.");
+                        notice("Davet açılamadı", "CloseCells davet dosyasını seç.");
                     }
                 });
             }
@@ -346,7 +356,7 @@ public final class MainActivity extends Activity {
 
     private void showInviteMenu() {
         new AlertDialog.Builder(this).setTitle("Davet")
-                .setItems(new String[]{"Davet paylaş", "Davet veya kabul dosyasını aç"}, (dialog, item) -> {
+                .setItems(new String[]{"Davet paylaş", "Davet dosyasını aç"}, (dialog, item) -> {
                     if (item == 0) withName(this::shareInvite);
                     else openInvitation();
                 })
@@ -410,7 +420,7 @@ public final class MainActivity extends Activity {
 
     private void shareInvite() {
         try {
-            shareInvitation(getInvite(), false);
+            shareInvitation(getInvite());
         } catch (GeneralSecurityException | IOException error) {
             notice("Davet oluşturulamadı", "Davet dosyası hazırlanamadı. Tekrar dene.");
         }
@@ -418,71 +428,172 @@ public final class MainActivity extends Activity {
 
     private void reviewLink(String rawLink) {
         try {
-            PairingLink link = PairingLink.read(rawLink, System.currentTimeMillis());
-            if (link.fingerprint.equals(PairingLink.fingerprint(identity().getPublic()))) {
-                notice("Kendi bağlantın", "Bağlantıyı diğer telefonda aç.");
+            PairingLink invite = PairingLink.read(rawLink, System.currentTimeMillis());
+            if (invite.type != PairingLink.INVITE || invite.messageKey == null) {
+                notice("Yeni davet gerekli", "Gönderenden CloseCells 0.07 ile davet oluşturmasını iste.");
                 return;
             }
-            if (link.type == PairingLink.INVITE) {
-                new AlertDialog.Builder(this).setTitle(link.name)
-                        .setNegativeButton("Reddet", null)
-                        .setPositiveButton("Daveti kabul et",
-                                (dialog, which) -> withName(() -> acceptInvite(link))).show();
-            } else {
-                reviewResponse(link);
+            if (invite.fingerprint.equals(PairingLink.fingerprint(identity().getPublic()))) {
+                notice("Kendi davetin", "Bu daveti diğer telefonda aç.");
+                return;
             }
+            showInvitation(invite, rawLink);
         } catch (IOException error) {
-            notice("Bağlantı açılamadı", error.getMessage());
+            notice("Davet açılamadı", error.getMessage());
         } catch (GeneralSecurityException | IllegalArgumentException error) {
-            notice("Bağlantı açılamadı", "Bağlantı geçersiz veya cihaz kimliğine ulaşılamadı.");
+            notice("Davet açılamadı", "Dosya geçersiz veya cihaz kimliğine ulaşılamadı.");
         }
     }
 
-    private void acceptInvite(PairingLink invite) {
+    private void showInvitation(PairingLink invite, String rawLink) {
+        String savedName = state.getString(NAME, "");
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(invite.name)
+                .setNegativeButton("Reddet", null);
+        if (PairingLink.validName(savedName)) {
+            builder.setPositiveButton("Kabul et",
+                    (dialog, which) -> acceptInvite(invite, rawLink, savedName)).show();
+            return;
+        }
+        EditText name = new EditText(this);
+        name.setSingleLine(true);
+        name.setHint("Görünen adın");
+        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+        AlertDialog dialog = builder.setView(fieldBox(name)).setPositiveButton("Kabul et", null).create();
+        dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(view -> {
+                    String entered = name.getText().toString().trim();
+                    if (!PairingLink.validName(entered)) {
+                        name.setError("Geçerli bir ad gir.");
+                        return;
+                    }
+                    dialog.dismiss();
+                    acceptInvite(invite, rawLink, entered);
+                }));
+        dialog.show();
+    }
+
+    private void acceptInvite(PairingLink invite, String rawLink, String name) {
         try {
             if (invite.expiresAt <= System.currentTimeMillis()) {
-                notice("Davetin süresi doldu", "Gönderenden yeni bir bağlantı iste.");
+                notice("Davetin süresi doldu", "Gönderenden yeni bir davet iste.");
                 return;
             }
-            String response = PairingLink.respond(invite, state.getString(NAME, ""), identity(),
-                    invite.messageKey == null ? null : messageKeys().getPublic());
-            save(saveContact(state.edit(), invite));
-            showContactList();
-            shareInvitation(response, true);
+            String response = PairingLink.respond(invite, name, identity(), messageKeys().getPublic());
+            save(state.edit().putString(NAME, name).putString(ACCEPT_OUT + invite.nonce, rawLink + "\n" + response));
+            notifyShort("Kabul gönderiliyor. İki telefonda da CloseCells açık kalsın.");
+            handler.removeCallbacks(sendAcceptances);
+            if (transport != null) handler.post(sendAcceptances);
         } catch (GeneralSecurityException | IOException error) {
             notice("Davet kabul edilemedi", "Davet kaydedilemedi. Tekrar dene.");
         }
     }
 
-    private void reviewResponse(PairingLink response) throws GeneralSecurityException, IOException {
-        String pending = state.getString(PENDING, "");
-        if (pending.isEmpty()) {
-            notice("Bekleyen davet yok", "Bu kabul bağlantısı daha önce kullanılmış olabilir.");
-            return;
-        }
-        PairingLink invite = PairingLink.read(pending, System.currentTimeMillis());
-        if (!response.answers(invite)) {
-            notice("Davet eşleşmedi", "Bu kabul bağlantısı başka bir davete ait.");
-            return;
-        }
-        new AlertDialog.Builder(this).setTitle(response.name + " daveti kabul etti")
-                .setMessage("Kişiyi listene ekle.")
-                .setNegativeButton("Vazgeç", null)
-                .setPositiveButton("Kişiyi ekle", (dialog, which) -> finishPairing(response, pending)).show();
+    private void transmitAcceptances() {
+        LocalTransport network = transport;
+        if (network == null) return;
+        ArrayList<String> responses = new ArrayList<>();
+        SharedPreferences.Editor expired = state.edit();
+        long now = System.currentTimeMillis();
+        state.getAll().forEach((key, value) -> {
+            if (!key.startsWith(ACCEPT_OUT) || !(value instanceof String)) return;
+            try {
+                String stored = (String) value;
+                String response = stored.substring(stored.indexOf('\n') + 1);
+                PairingLink.read(response, now);
+                responses.add(response);
+            } catch (GeneralSecurityException | IOException | IllegalArgumentException error) {
+                expired.remove(key);
+            }
+        });
+        expired.apply();
+        if (responses.isEmpty()) return;
+        new Thread(() -> {
+            for (String response : responses) {
+                try {
+                    network.broadcast(InviteReceipt.ACCEPT + response);
+                } catch (IOException ignored) {
+                    // Retry while the activity and invitation are active.
+                }
+            }
+        }, "CloseCells davet kabulü").start();
+        handler.postDelayed(sendAcceptances, 2200);
     }
 
-    private void finishPairing(PairingLink response, String pending) {
-        if (response.expiresAt <= System.currentTimeMillis() || !pending.equals(state.getString(PENDING, ""))) {
-            notice("Davet artık geçerli değil", "Gerekirse yeni bir davet oluştur.");
+    private void receiveAcceptance(String frame, InetSocketAddress source)
+            throws GeneralSecurityException, IOException {
+        long now = System.currentTimeMillis();
+        PairingLink response = PairingLink.read(frame.substring(InviteReceipt.ACCEPT.length()), now);
+        if (response.type != PairingLink.RESPONSE || response.messageKey == null
+                || !response.target.equals(PairingLink.fingerprint(identity().getPublic()))) return;
+
+        String acceptedKey = ACCEPTED + response.nonce;
+        String marker = response.expiresAt + ":" + response.fingerprint;
+        String prior = state.getString(acceptedKey, "");
+        if (!prior.isEmpty()) {
+            if (prior.equals(marker) && !contactName(response.fingerprint).isEmpty()) {
+                acknowledgeInvitation(response, source);
+            }
             return;
         }
-        try {
-            save(saveContact(state.edit(), response).remove(PENDING));
-            showContactList();
-            notice("Kişi eklendi", response.name + " artık CloseCells listende.");
-        } catch (IOException error) {
-            notice("Kişi eklenemedi", "Telefonun depolama alanını kontrol et.");
-        }
+
+        String pending = state.getString(PENDING, "");
+        if (pending.isEmpty()) return;
+        PairingLink invite = PairingLink.read(pending, now);
+        if (!response.answers(invite)) return;
+
+        SharedPreferences.Editor editor = saveContact(state.edit(), response)
+                .putString(acceptedKey, marker).remove(PENDING);
+        state.getAll().forEach((key, value) -> {
+            if (!key.startsWith(ACCEPTED) || !(value instanceof String)) return;
+            try {
+                String expires = ((String) value).split(":", 2)[0];
+                if (Long.parseLong(expires) <= now) editor.remove(key);
+            } catch (NumberFormatException error) {
+                editor.remove(key);
+            }
+        });
+        save(editor);
+        acknowledgeInvitation(response, source);
+        revealPairedContact(response.fingerprint);
+        notifyShort(response.name + " daveti kabul etti.");
+    }
+
+    private void acknowledgeInvitation(PairingLink response, InetSocketAddress source)
+            throws GeneralSecurityException, IOException {
+        String ack = InviteReceipt.create(response, identity().getPrivate());
+        LocalTransport network = transport;
+        new Thread(() -> {
+            try {
+                network.send(ack, source);
+            } catch (IOException ignored) {
+                // The recipient retransmits acceptance if needed.
+            }
+        }, "CloseCells davet onayı").start();
+    }
+
+    private void receiveInvitationAck(String frame) throws GeneralSecurityException, IOException {
+        String[] fields = frame.split(":", 3);
+        if (fields.length != 3 || fields[1].length() != 36) return;
+        String key = ACCEPT_OUT + fields[1];
+        String stored = state.getString(key, "");
+        int separator = stored.indexOf('\n');
+        if (separator < 0) return;
+        long now = System.currentTimeMillis();
+        PairingLink invite = PairingLink.read(stored.substring(0, separator), now);
+        PairingLink response = PairingLink.read(stored.substring(separator + 1), now);
+        if (!response.answers(invite) || !InviteReceipt.verifies(frame, response, invite.signingKey)) return;
+        save(saveContact(state.edit(), invite).remove(key));
+        revealPairedContact(invite.fingerprint);
+        notifyShort(invite.name + " eklendi. Mesaj yazabilirsin.");
+    }
+
+    private void revealPairedContact(String person) {
+        if (activeChat == null) showContactList();
+        else updateChat(person);
+    }
+
+    private void notifyShort(String message) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private SharedPreferences.Editor saveContact(SharedPreferences.Editor editor, PairingLink link) {
@@ -646,6 +757,14 @@ public final class MainActivity extends Activity {
     private void receiveFrame(String frame, InetSocketAddress source) {
         if (transport == null) return;
         try {
+            if (frame.startsWith(InviteReceipt.ACCEPT)) {
+                receiveAcceptance(frame, source);
+                return;
+            }
+            if (frame.startsWith(InviteReceipt.ACK)) {
+                receiveInvitationAck(frame);
+                return;
+            }
             if (frame.startsWith(DeliveryReceipt.PREFIX)) {
                 receiveReceipt(frame);
                 return;
@@ -724,14 +843,14 @@ public final class MainActivity extends Activity {
         showHome();
     }
 
-    private void shareInvitation(String link, boolean response) throws IOException {
-        Uri file = InvitationFiles.create(this, link, response);
+    private void shareInvitation(String link) throws IOException {
+        Uri file = InvitationFiles.create(this, link, false);
         Intent share = new Intent(Intent.ACTION_SEND).setType(InvitationFiles.MIME)
                 .putExtra(Intent.EXTRA_STREAM, file)
                 .putExtra(Intent.EXTRA_TEXT, state.getString(NAME, ""))
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         share.setClipData(android.content.ClipData.newUri(getContentResolver(), "CloseCells", file));
-        startActivity(Intent.createChooser(share, response ? "Kabulü paylaş" : "Daveti paylaş"));
+        startActivity(Intent.createChooser(share, "Daveti paylaş"));
     }
 
     private KeyPair identity() throws GeneralSecurityException, IOException {
