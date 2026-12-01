@@ -860,7 +860,7 @@ public final class MainActivity extends Activity {
             bubble.setOrientation(LinearLayout.VERTICAL);
             bubble.setPadding(dp(11), dp(7), dp(11), dp(7));
             bubble.setBackground(ripple(outgoing ? MINT : Color.rgb(227, 237, 249), 14));
-            TextView body = text(item.optString("text"), 16, TEXT);
+            TextView body = text((outgoing ? "↑↑ " : "↓ ") + item.optString("text"), 16, TEXT);
             body.setMaxWidth(Math.min(dp(320), getResources().getDisplayMetrics().widthPixels * 7 / 10));
             bubble.addView(body);
             long time = item.optLong("time");

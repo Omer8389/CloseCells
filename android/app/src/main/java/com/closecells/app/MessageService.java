@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
@@ -49,6 +51,9 @@ public final class MessageService extends Service {
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private final java.util.LinkedHashMap<String, JSONObject> relayReceived = new java.util.LinkedHashMap<>();
     private boolean relayBusy;
+    private boolean relayRefreshRequested;
+    private ConnectivityManager connectivity;
+    private ConnectivityManager.NetworkCallback networkCallback;
     private int relayOffset;
     private final java.util.concurrent.ExecutorService outgoing =
             java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -96,6 +101,30 @@ public final class MessageService extends Service {
         messages.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         messages.setShowBadge(true);
         notifications.createNotificationChannel(messages);
+        watchDefaultNetwork();
+    }
+
+    private void watchDefaultNetwork() {
+        connectivity = getSystemService(ConnectivityManager.class);
+        if (connectivity == null) return;
+        ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network network) { networkChanged(); }
+            @Override public void onLost(Network network) { networkChanged(); }
+        };
+        try {
+            connectivity.registerDefaultNetworkCallback(callback);
+            networkCallback = callback;
+        } catch (RuntimeException unavailable) {
+            // Periodic relay polling still works if callbacks are unavailable.
+        }
+    }
+
+    private void networkChanged() {
+        main.post(() -> {
+            if (running != this) return;
+            ensureLocalTransport();
+            sendQueued();
+        });
     }
 
     @Override
@@ -106,34 +135,61 @@ public final class MessageService extends Service {
         }
         startForeground(SERVICE_ID, serviceNotification());
         refreshUnread(false);
-        if (network == null) {
-            try {
-                network = new LocalTransport((frame, source) -> main.post(() -> receive(frame, source)));
-                acquireLocks();
-                if (observer != null) observer.ready();
-                sendQueued();
-            } catch (SocketException error) {
-                // The internet path does not need a local UDP socket.
-            }
-        }
-        requestRelay();
+        acquireWakeLock();
+        ensureLocalTransport();
+        sendQueued();
         return START_STICKY;
     }
 
-    private void acquireLocks() {
-        WifiManager manager = getApplicationContext().getSystemService(WifiManager.class);
-        if (manager != null) {
-            multicast = manager.createMulticastLock("CloseCells:local");
-            multicast.setReferenceCounted(false);
-            multicast.acquire();
-            wifi = manager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "CloseCells:local");
-            wifi.setReferenceCounted(false);
-            wifi.acquire();
+    private void ensureLocalTransport() {
+        if (network != null && !network.isClosed()) return;
+        if (network != null) network.close();
+        network = null;
+        try {
+            network = new LocalTransport((frame, source) -> main.post(() -> receive(frame, source)));
+        } catch (SocketException | SecurityException unavailable) {
+            // LAN failure must never prevent HTTPS relay polling.
+            return;
         }
-        PowerManager power = getSystemService(PowerManager.class);
-        wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CloseCells:local");
-        wake.setReferenceCounted(false);
-        wake.acquire();
+        acquireWifiLocks();
+        if (observer != null) observer.ready();
+    }
+
+    private void acquireWifiLocks() {
+        WifiManager manager = getApplicationContext().getSystemService(WifiManager.class);
+        if (manager == null) return;
+        try {
+            if (multicast == null) {
+                multicast = manager.createMulticastLock("CloseCells:local");
+                multicast.setReferenceCounted(false);
+            }
+            if (!multicast.isHeld()) multicast.acquire();
+        } catch (RuntimeException unavailable) {
+            // Optional LAN optimization.
+        }
+        try {
+            if (wifi == null) {
+                wifi = manager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "CloseCells:local");
+                wifi.setReferenceCounted(false);
+            }
+            if (!wifi.isHeld()) wifi.acquire();
+        } catch (RuntimeException unavailable) {
+            // Optional LAN optimization.
+        }
+    }
+
+    private void acquireWakeLock() {
+        try {
+            if (wake == null) {
+                PowerManager power = getSystemService(PowerManager.class);
+                if (power == null) return;
+                wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CloseCells:communication");
+                wake.setReferenceCounted(false);
+            }
+            if (!wake.isHeld()) wake.acquire();
+        } catch (RuntimeException unavailable) {
+            // Foreground service and polling can still operate while awake.
+        }
     }
 
     static void sendQueued() {
@@ -156,7 +212,12 @@ public final class MessageService extends Service {
     private void pollRelay() {
         String origin = state.getString(InternetRelay.URL_KEY, "");
         String access = state.getString(InternetRelay.ACCESS_KEY, "");
-        if (origin.isEmpty() || access.isEmpty() || relayBusy) return;
+        if (origin.isEmpty() || access.isEmpty()) return;
+        if (relayBusy) {
+            relayRefreshRequested = true;
+            return;
+        }
+        relayRefreshRequested = false;
         try {
             long now = System.currentTimeMillis();
             JSONArray outgoing = new JSONArray();
@@ -267,7 +328,8 @@ public final class MessageService extends Service {
             }
         }
         main.removeCallbacks(relayPoll);
-        main.postDelayed(relayPoll, result == null ? 12_000 : 6_000);
+        if (relayRefreshRequested) main.post(relayPoll);
+        else main.postDelayed(relayPoll, result == null ? 12_000 : 6_000);
     }
 
     static void rememberPeer(SharedPreferences state, String person, InetSocketAddress address) {
@@ -277,8 +339,12 @@ public final class MessageService extends Service {
     }
 
     private void retryOutbox() {
+        ensureLocalTransport();
         LocalTransport transport = network;
-        if (transport == null) return;
+        if (transport == null) {
+            main.postDelayed(retry, 7500);
+            return;
+        }
         java.util.ArrayList<String[]> pending = new java.util.ArrayList<>();
         long now = System.currentTimeMillis();
         SharedPreferences.Editor expired = state.edit();
@@ -469,8 +535,13 @@ public final class MessageService extends Service {
 
     @Override
     public void onDestroy() {
-        main.removeCallbacksAndMessages(null);
         running = null;
+        if (connectivity != null && networkCallback != null) {
+            try { connectivity.unregisterNetworkCallback(networkCallback); }
+            catch (RuntimeException ignored) { }
+            networkCallback = null;
+        }
+        main.removeCallbacksAndMessages(null);
         outgoing.shutdownNow();
         relayWorker.shutdownNow();
         if (network != null) network.close();
