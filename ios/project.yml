@@ -1,0 +1,20 @@
+name: CloseCells
+options:
+  deploymentTarget:
+    iOS: "11.0"
+targets:
+  CloseCells:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.closecells.app
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.01"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+        CFBundleDisplayName: CloseCells
