@@ -1,10 +1,10 @@
-name: CloseCells Android prototipi
+name: CloseCells Android ve bağlantı doğrulaması
 
 on:
   push:
-    branches: [dev/0.17-p2p-recovery]
+    branches: [develop, 'dev/**']
   pull_request:
-    branches: [dev/0.16-internet-p2p]
+    branches: [develop]
 
 permissions:
   contents: read
@@ -14,10 +14,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify the 0.17 baseline
+        run: |
+          reference=99de2b132715baac2b48e3fbc991376b176c7f0b
+          stable_commit=$(git ls-remote --exit-code origin refs/heads/stable/0.17 | cut -f 1)
+          test "$stable_commit" = "$reference"
+          git merge-base --is-ancestor "$reference" HEAD
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: HTTPS relay protocol
+        run: node --test relay/relay.test.mjs
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -38,7 +51,7 @@ jobs:
           NODE_PATH="$rtc_test_dir/node_modules" node tests/trickle-ice.cjs "$(command -v java)" "$rtc_test_dir/classes"
       - uses: actions/upload-artifact@v4
         with:
-          name: CloseCells-Android-0.17-test
+          name: CloseCells-Android-${{ github.sha }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
