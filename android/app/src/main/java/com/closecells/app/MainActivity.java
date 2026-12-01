@@ -121,6 +121,10 @@ public final class MainActivity extends Activity {
             updateChat(person);
         }
 
+        @Override public void routeChanged(String person) {
+            if (person.equals(activePerson)) updateRelayStatus();
+        }
+
         @Override public boolean isChatVisible(String person) {
             android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
             android.app.KeyguardManager keyguard = getSystemService(android.app.KeyguardManager.class);
@@ -440,8 +444,14 @@ public final class MainActivity extends Activity {
     }
 
     private void updateRelayStatus() {
-        if (chatRelayStatus != null) chatRelayStatus.setText(relayStatus(false));
+        if (chatRelayStatus != null) chatRelayStatus.setText(chatConnectionStatus());
         if (relaySettingsStatus != null) relaySettingsStatus.setText(relayStatus(true));
+    }
+
+    private String chatConnectionStatus() {
+        String base = relayStatus(false);
+        String direct = MessageService.directStatus(activePerson);
+        return direct.isEmpty() ? base : base + "\n" + direct;
     }
 
     private void editRelay() {
@@ -916,7 +926,7 @@ public final class MainActivity extends Activity {
         ImageButton attachments = chatIcon(R.drawable.ic_attachment, "Ekler", FOREST, Color.TRANSPARENT,
                 this::showAttachments);
         row.addView(attachments, new LinearLayout.LayoutParams(dp(45), dp(48)));
-        TextView status = text(relayStatus(false), 12, MUTED);
+        TextView status = text(chatConnectionStatus(), 12, MUTED);
         chatRelayStatus = status;
         status.setOnClickListener(view -> editRelay());
         status.setPadding(dp(7), 0, dp(7), 0);
@@ -1079,7 +1089,7 @@ public final class MainActivity extends Activity {
             SharedPreferences.Editor editor = state.edit().putString(MessageService.OUTBOX + link.id, frame);
             save(ChatHistory.append(state, editor, person, message, true, link));
             composer.setText("");
-            status.setText(relayStatus(false));
+            status.setText(chatConnectionStatus());
             updateChat(person);
             MessageService.sendQueued();
         } catch (IOException error) {

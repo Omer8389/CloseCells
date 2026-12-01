@@ -52,6 +52,7 @@ public final class MessageService extends Service {
     private final Runnable directPoll = this::attemptDirect;
     private final Map<String, DirectDelivery> attempts = new HashMap<>();
     private final Map<String, SignalFrame> signalQueue = new LinkedHashMap<>();
+    private final Map<String, String> peerStatus = new LinkedHashMap<>();
     private PeerTransport peers;
     private Network defaultNetwork;
     private boolean directUnavailable;
@@ -68,6 +69,7 @@ public final class MessageService extends Service {
 
     interface Observer {
         void messageArrived(String person);
+        void routeChanged(String person);
         boolean isChatVisible(String person);
     }
 
@@ -82,6 +84,17 @@ public final class MessageService extends Service {
 
     static void detach(Observer previous) {
         if (observer == previous) observer = null;
+    }
+
+    static String directStatus(String person) {
+        return running == null ? "" : running.peerStatus.getOrDefault(person, "");
+    }
+
+    private void updatePeerStatus(String person, String status) {
+        if (peerStatus.size() >= 50 && !peerStatus.containsKey(person)) {
+            peerStatus.remove(peerStatus.keySet().iterator().next());
+        }
+        if (!status.equals(peerStatus.put(person, status)) && observer != null) observer.routeChanged(person);
     }
 
     @Override
@@ -327,7 +340,8 @@ public final class MessageService extends Service {
         if (relayRefreshRequested) main.post(relayPoll);
         else if (result == null) main.postDelayed(relayPoll, 12_000);
         else {
-            boolean negotiating = attempts.values().stream().anyMatch(attempt -> !attempt.usesRelay());
+            boolean negotiating = (peers != null && peers.isNegotiating())
+                    || attempts.values().stream().anyMatch(attempt -> !attempt.usesRelay());
             main.postDelayed(relayPoll, negotiating || !signalQueue.isEmpty() ? 1200 : 6_000);
         }
     }
@@ -342,6 +356,9 @@ public final class MessageService extends Service {
                     }
                     @Override public void received(String peer, String frame) {
                         consume(frame, peer, null, true);
+                    }
+                    @Override public void status(String peer, String status) {
+                        updatePeerStatus(peer, status);
                     }
                     @Override public void changed() {
                         if (running == MessageService.this) scheduleDirect();
@@ -399,11 +416,26 @@ public final class MessageService extends Service {
                     continue;
                 }
                 PeerTransport direct = transport();
-                if (direct == null) break;
+                if (direct == null) {
+                    updatePeerStatus(message.recipient, "P2P başlatılamadı · HTTPS devrede");
+                    break;
+                }
                 DirectDelivery attempt = attempts.computeIfAbsent(message.id, id -> new DirectDelivery(elapsed));
                 if (attempt.usesRelay()) continue;
                 if (attempt.update(elapsed, () -> direct.sendOrConnect(message.recipient, frame, true))) {
                     fallback = true;
+                    if (attempt.sentDirectly()) {
+                        updatePeerStatus(message.recipient, "P2P teslim onayı gelmedi · HTTPS devrede");
+                    } else {
+                        String status = peerStatus.getOrDefault(message.recipient, "");
+                        if (status.equals("P2P karşı telefonun yanıtını bekliyor")) {
+                            updatePeerStatus(message.recipient, "P2P karşı telefondan yanıt alamadı · HTTPS devrede");
+                        } else if (status.equals("P2P için doğrudan ağ yolu bulunamadı")) {
+                            updatePeerStatus(message.recipient, status + " · HTTPS devrede");
+                        } else {
+                            updatePeerStatus(message.recipient, "P2P kurulamadı · HTTPS devrede");
+                        }
+                    }
                 } else {
                     waiting = true;
                 }

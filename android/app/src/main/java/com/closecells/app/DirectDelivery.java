@@ -3,7 +3,7 @@ package com.closecells.app;
 import java.util.function.BooleanSupplier;
 
 final class DirectDelivery {
-    static final long CONNECT_MS = 18_000;
+    static final long CONNECT_MS = 24_000;
     static final long RECEIPT_MS = 6_000;
 
     private long deadline;
@@ -28,5 +28,9 @@ final class DirectDelivery {
 
     boolean usesRelay() {
         return fallback;
+    }
+
+    boolean sentDirectly() {
+        return sent;
     }
 }

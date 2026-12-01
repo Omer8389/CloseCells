@@ -2,9 +2,9 @@ name: CloseCells Android prototipi
 
 on:
   push:
-    branches: [dev/0.16-internet-p2p]
+    branches: [dev/0.17-p2p-recovery]
   pull_request:
-    branches: [dev/0.15-remote-pairing]
+    branches: [dev/0.16-internet-p2p]
 
 permissions:
   contents: read
@@ -28,9 +28,17 @@ jobs:
       - name: Debug APK
         working-directory: android
         run: gradle --no-daemon testDebugUnitTest assembleDebug
+      - name: Trickle ICE data channel
+        working-directory: android
+        run: |
+          rtc_test_dir="$RUNNER_TEMP/closecells-rtc"
+          mkdir -p "$rtc_test_dir/classes"
+          javac -d "$rtc_test_dir/classes" app/src/main/java/com/closecells/app/PeerSignal.java tests/SdpProbe.java
+          npm install --prefix "$rtc_test_dir" --no-fund --no-audit @roamhq/wrtc@0.10.0
+          NODE_PATH="$rtc_test_dir/node_modules" node tests/trickle-ice.cjs "$(command -v java)" "$rtc_test_dir/classes"
       - uses: actions/upload-artifact@v4
         with:
-          name: CloseCells-Android-0.16-test
+          name: CloseCells-Android-0.17-test
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
