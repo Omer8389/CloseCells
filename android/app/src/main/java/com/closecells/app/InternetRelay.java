@@ -19,6 +19,45 @@ import javax.net.ssl.HttpsURLConnection;
 final class InternetRelay {
     static final String URL_KEY = "relay-url";
     static final String ACCESS_KEY = "relay-access";
+    static final String DEFAULT_ORIGIN = "https://closecells-omer-mesaj-aktarimi.clayhoopoe4.chatgpt.site";
+    static final String ERROR_KEY = "relay-last-error";
+
+    static JSONObject probe(String origin, String token)
+            throws IOException, GeneralSecurityException, JSONException {
+        JSONObject input = new JSONObject().put("time", System.currentTimeMillis())
+                .put("nonce", java.util.UUID.randomUUID().toString())
+                .put("outgoing", new JSONArray()).put("received", new JSONArray());
+        return exchange(origin, token, input);
+    }
+
+    static String explain(Exception failure) {
+        if (failure instanceof RelayHttpException) {
+            int status = ((RelayHttpException) failure).status;
+            if (status == 401 || status == 403)
+                return "Aile anahtarı kabul edilmedi veya servis erişimi engellendi.";
+            if (status == 400)
+                return "Servis isteği doğrulayamadı. Telefonun otomatik tarih ve saat ayarını kontrol et.";
+            if (status == 404)
+                return "Bu adreste CloseCells aktarım servisi bulunamadı.";
+            return "Aktarım servisi geçici olarak yanıt veremedi (HTTP " + status + ").";
+        }
+        if (failure instanceof java.net.UnknownHostException)
+            return "Servis adresi çözümlenemedi. Mobil veriyi kontrol et.";
+        if (failure instanceof java.net.SocketTimeoutException)
+            return "Bağlantı zaman aşımına uğradı. Mobil veriyi kontrol edip tekrar dene.";
+        if (failure instanceof javax.net.ssl.SSLException)
+            return "HTTPS güvenli bağlantısı kurulamadı. Telefonun tarih ve saatini kontrol et.";
+        if (failure instanceof GeneralSecurityException)
+            return "Telefonun CloseCells cihaz kimliği okunamadı.";
+        if (failure instanceof JSONException)
+            return "Servis beklenen CloseCells yanıtını vermedi.";
+        return "İnternet aktarım servisine bağlanılamadı.";
+    }
+
+    private static final class RelayHttpException extends IOException {
+        final int status;
+        RelayHttpException(int status) { this.status = status; }
+    }
     static final String ACK_PREFIX = "relay-ack.";
     private static final Base64.Encoder BASE64 = Base64.getUrlEncoder().withoutPadding();
 
@@ -45,8 +84,8 @@ final class InternetRelay {
         try {
             connection.setRequestMethod("POST");
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(6000);
-            connection.setReadTimeout(6000);
+            connection.setConnectTimeout(15_000);
+            connection.setReadTimeout(15_000);
             connection.setDoOutput(true);
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             connection.setRequestProperty("Authorization", "Bearer " + token);
@@ -58,7 +97,7 @@ final class InternetRelay {
                 out.write(bytes);
             }
             int status = connection.getResponseCode();
-            if (status != 200) throw new IOException("Aktarıcı HTTP " + status);
+            if (status != 200) throw new RelayHttpException(status);
             try (InputStream in = connection.getInputStream();
                  ByteArrayOutputStream reply = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[4096];

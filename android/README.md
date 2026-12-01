@@ -1,9 +1,10 @@
-# CloseCells 0.10 Android test sürümü
+# CloseCells 0.12 Android test sürümü
 
-0.10 önceki test uygulamalarının yanına kurulur. İki telefonda da 0.10'u açın, aynı Wi-Fi ağında eşleştirin ve bildirim iznini verin.
+0.12 önceki test uygulamalarının yanına kurulur. İki telefonda da 0.12'yi açın ve ilk daveti aynı Wi-Fi ağında tamamlayın.
 
-1. Bir kişiye dokunun. Sohbet tam ekran açılmalı; üstte geri, sesli/görüntülü arama ve sohbet menüsü; altta mesaj kutusu, ekler ve gönder düğmesi görünmelidir.
-2. Açık olmayan bir sohbete iki mesaj gönderin. Alıcıda okunmamış sayı kişi satırında ve bildirimde 2 olmalıdır. Sayısal rozet destekleyen Android başlatıcıları uygulama simgesine bu sayıyı yansıtır. Alıcı sohbeti açınca sayı temizlenmelidir.
-3. İkinci bir sohbet okunmamışsa birincisini açmak yalnızca birincinin sayısını temizlemelidir.
-4. Mesaj kutusunun yanındaki ekler simgesinden **Galeri, Kamera, Konum, Kişi, Belge, Oyun** panelini açın. Galeri, kamera, kişi ve belge için sistem seçicileri açılır. Ek gönderimi ve oyunlar bu sürümde etkin değildir.
-5. Alıcı ekranı kilitliyken mesaj ve teslim onayını tekrar kontrol edin. Bir mesajı uzun basarak silme işlemini de doğrulayın.
+1. İki telefona da özel **CloseCells-0.11-Internet-Ayarlari.txt** dosyasını indirin.
+2. **⋮ → Ayarlar → İnternet aktarımı → Ayar dosyasını aç** yolundan dosyayı seçin. Uygulama kendi cihaz anahtarıyla HTTPS bağlantısını sınar ve başarılı olursa ayarları kaydeder.
+3. Her iki cihazda **Aktarıcı bağlı** bildirimini doğrulayın. Bağlantı hatası görünürse anahtarı veya cihaz tanıtım bilgilerini paylaşmadan yalnızca hata metnini kaydedin.
+4. Wi-Fi'ı kapatıp mobil veriyle iki yönde mesaj gönderin ve teslim onayını kontrol edin.
+
+Yerel ağ üzerinden mesajlaşma ve davetler 0.11 ile aynı protokolü kullanır. İnternet aktarım ayarları isteğe bağlıdır.

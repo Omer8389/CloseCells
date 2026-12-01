@@ -213,17 +213,21 @@ public final class MessageService extends Service {
             relayBusy = true;
             relayWorker.execute(() -> {
                 JSONObject reply = null;
+                String failure = "";
                 try { reply = InternetRelay.exchange(origin, access, payload); }
-                catch (IOException | GeneralSecurityException | JSONException ignored) { }
+                catch (IOException | GeneralSecurityException | JSONException error) {
+                    failure = InternetRelay.explain(error);
+                }
                 JSONObject result = reply;
-                main.post(() -> finishRelay(origin, access, result, sentReceivedKeys, sentAcks));
+                String status = failure;
+                main.post(() -> finishRelay(origin, access, result, status, sentReceivedKeys, sentAcks));
             });
         } catch (JSONException failure) {
             main.postDelayed(relayPoll, 10_000);
         }
     }
 
-    private void finishRelay(String origin, String access, JSONObject result,
+    private void finishRelay(String origin, String access, JSONObject result, String failure,
             java.util.ArrayList<String> sentReceived, java.util.HashMap<String, String> sentAcks) {
         if (running != this) return;
         relayBusy = false;
@@ -233,6 +237,7 @@ public final class MessageService extends Service {
             requestRelay();
             return;
         }
+        if (result == null && !failure.isEmpty()) state.edit().putString(InternetRelay.ERROR_KEY, failure).apply();
         if (result != null) {
             for (String key : sentReceived) relayReceived.remove(key);
             SharedPreferences.Editor confirmed = state.edit();
@@ -245,7 +250,7 @@ public final class MessageService extends Service {
                 String key = InternetRelay.ACK_PREFIX + id;
                 if (saved != null && saved.equals(state.getString(key, ""))) confirmed.remove(key);
             }
-            confirmed.putLong("relay-last-success", System.currentTimeMillis()).apply();
+            confirmed.putLong("relay-last-success", System.currentTimeMillis()).remove(InternetRelay.ERROR_KEY).apply();
             JSONArray inbox = result.optJSONArray("inbox");
             for (int index = 0; inbox != null && index < inbox.length(); index++) {
                 JSONObject incoming = inbox.optJSONObject(index);

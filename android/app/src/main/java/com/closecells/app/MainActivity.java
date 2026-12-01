@@ -194,6 +194,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_RELAY_SETTINGS) {
+            if (result == RESULT_OK && data != null && data.getData() != null) importRelaySettings(data.getData());
+            return;
+        }
         if (request == PICK_ATTACHMENT && result == RESULT_OK) {
             notice("Ek seçildi", "Bu test sürümünde ekler henüz gönderilemiyor.");
             return;
@@ -421,15 +425,29 @@ public final class MainActivity extends Activity {
         menu.show();
     }
 
+    private static final int PICK_RELAY_SETTINGS = 108;
+
     private void editRelay() {
         LinearLayout fields = new LinearLayout(this);
         fields.setOrientation(LinearLayout.VERTICAL);
         fields.setPadding(dp(18), dp(7), dp(18), dp(4));
+        TextView status = text("", 14, MUTED);
+        long last = state.getLong("relay-last-success", 0);
+        String error = state.getString(InternetRelay.ERROR_KEY, "");
+        status.setText(!error.isEmpty() ? error : last > 0 ? "Son başarılı bağlantı: "
+                + android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(last))
+                : "Ayar dosyanı açarak bağlantıyı sınayabilirsin.");
+        fields.addView(status);
+        Button open = new Button(this);
+        open.setText("Ayar dosyasını aç");
+        open.setAllCaps(false);
+        fields.addView(open, new LinearLayout.LayoutParams(-1, -2));
+
         EditText address = new EditText(this);
         address.setSingleLine(true);
         address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         address.setHint("HTTPS servis adresi");
-        address.setText(state.getString(InternetRelay.URL_KEY, ""));
+        address.setText(state.getString(InternetRelay.URL_KEY, InternetRelay.DEFAULT_ORIGIN));
         fields.addView(address, new LinearLayout.LayoutParams(-1, -2));
 
         EditText access = new EditText(this);
@@ -440,30 +458,116 @@ public final class MainActivity extends Activity {
         fields.addView(access, new LinearLayout.LayoutParams(-1, -2));
 
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("İnternet aktarımı")
-                .setMessage("Mobil veri için iki telefonda da aynı servis adresi ve aile anahtarı gerekir.")
                 .setView(fields).setNegativeButton("Vazgeç", null)
                 .setNeutralButton("Devre dışı bırak", (d, w) -> {
                     state.edit().remove(InternetRelay.URL_KEY).remove(InternetRelay.ACCESS_KEY)
-                            .remove("relay-last-success").apply();
+                            .remove("relay-last-success").remove(InternetRelay.ERROR_KEY).apply();
                     MessageService.requestRelay();
                 })
-                .setPositiveButton("Kaydet", null).create();
+                .setPositiveButton("Bağlantıyı sına ve kaydet", null).create();
+        open.setOnClickListener(view -> {
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain");
+            try {
+                startActivityForResult(picker, PICK_RELAY_SETTINGS);
+                dialog.dismiss();
+            } catch (android.content.ActivityNotFoundException unavailable) {
+                status.setText("Dosya seçici bulunamadı. Ayarları elle girebilirsin.");
+            }
+        });
         dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                 .setOnClickListener(view -> {
                     String origin;
                     try { origin = InternetRelay.normalizedUrl(address.getText().toString().trim()); }
-                    catch (IOException error) { address.setError("Geçerli bir HTTPS servis adresi gir."); return; }
+                    catch (IOException invalid) { address.setError("Geçerli bir HTTPS servis adresi gir."); return; }
                     String token = access.getText().toString().trim();
                     if (!token.matches("[A-Za-z0-9_-]{24,128}")) {
-                        access.setError("En az 24 karakterli aile erişim anahtarını gir.");
+                        access.setError("Geçerli aile erişim anahtarını gir.");
                         return;
                     }
-                    state.edit().putString(InternetRelay.URL_KEY, origin).putString(InternetRelay.ACCESS_KEY, token)
-                            .remove("relay-last-success").apply();
-                    MessageService.requestRelay();
-                    dialog.dismiss();
+                    Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                    save.setEnabled(false);
+                    open.setEnabled(false);
+                    status.setText("Bağlantı sınanıyor…");
+                    testRelaySettings(origin, token, () -> {
+                        if (!dialog.isShowing()) return;
+                        saveRelaySettings(origin, token);
+                        dialog.dismiss();
+                        notice("Aktarıcı bağlı", "Bu telefon bağlandı. Diğer telefonda da aynı ayar dosyasını aç.");
+                    }, message -> {
+                        if (!dialog.isShowing()) return;
+                        status.setText(message);
+                        save.setEnabled(true);
+                        open.setEnabled(true);
+                    });
                 }));
         dialog.show();
+    }
+
+    private void testRelaySettings(String origin, String token, Runnable success,
+                                   java.util.function.Consumer<String> failed) {
+        new Thread(() -> {
+            try {
+                InternetRelay.probe(origin, token);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    success.run();
+                });
+            } catch (IOException | GeneralSecurityException | JSONException failure) {
+                String reason = InternetRelay.explain(failure);
+                runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) failed.accept(reason); });
+            }
+        }, "CloseCells internet testi").start();
+    }
+
+    private void saveRelaySettings(String origin, String token) {
+        state.edit().putString(InternetRelay.URL_KEY, origin).putString(InternetRelay.ACCESS_KEY, token)
+                .putLong("relay-last-success", System.currentTimeMillis())
+                .remove(InternetRelay.ERROR_KEY).apply();
+        MessageService.requestRelay();
+    }
+
+    private void importRelaySettings(Uri file) {
+        new Thread(() -> {
+            try (InputStream in = getContentResolver().openInputStream(file);
+                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+                if (in == null) throw new IOException();
+                byte[] buffer = new byte[256];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    if (out.size() + count > 4096) throw new IOException();
+                    out.write(buffer, 0, count);
+                }
+                String[] lines = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8)
+                        .split("\\R");
+                String origin = "";
+                String key = "";
+                for (int index = 0; index + 1 < lines.length; index++) {
+                    String label = lines[index].trim();
+                    if (label.equals("HTTPS servis adresi")) origin = lines[index + 1].trim();
+                    if (label.equals("Aile erişim anahtarı")) key = lines[index + 1].trim();
+                }
+                final String server = InternetRelay.normalizedUrl(origin);
+                if (!InternetRelay.DEFAULT_ORIGIN.equals(server) || !key.matches("[A-Za-z0-9_-]{24,128}")) {
+                    throw new IOException();
+                }
+                final String token = key;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    testRelaySettings(server, token,
+                            () -> {
+                                saveRelaySettings(server, token);
+                                notice("Aktarıcı bağlı", "Ayarlar doğrulandı ve kaydedildi.");
+                            },
+                            message -> notice("Bağlantı kurulamadı", message));
+                });
+            } catch (IOException | SecurityException unavailable) {
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) notice("Ayar dosyası açılamadı",
+                            "CloseCells-0.11-Internet-Ayarlari.txt dosyasını seç.");
+                });
+            }
+        }, "CloseCells ayar dosyası").start();
     }
 
     private void showInviteMenu() {
@@ -997,7 +1101,9 @@ public final class MainActivity extends Activity {
             SharedPreferences.Editor editor = state.edit().putString(MessageService.OUTBOX + link.id, frame);
             save(ChatHistory.append(state, editor, person, message, true, link));
             composer.setText("");
-            status.setText("Mesaj teslim edilene kadar otomatik yeniden denenir.");
+            status.setText(state.getString(InternetRelay.ACCESS_KEY, "").isEmpty()
+                    ? "Mobil veri için Ayarlar → İnternet aktarımı bölümünü aç."
+                    : state.getString(InternetRelay.ERROR_KEY, "Mesaj teslim edilene kadar yeniden denenir."));
             updateChat(person);
             MessageService.sendQueued();
         } catch (IOException error) {
