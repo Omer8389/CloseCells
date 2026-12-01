@@ -25,9 +25,28 @@ public final class PeerSignalTest {
         assertFalse(filtered.contains("fd00::1"));
         assertFalse(filtered.contains("typ relay"));
         assertTrue(filtered.contains("1.1.1.1 43215 typ srflx"));
-        assertThrows(IOException.class, () -> PeerSignal.internetSdp(
-                WHOLE.replace("1.1.1.1 43215", "192.168.1.3 43215")));
         assertThrows(IOException.class, () -> PeerSignal.internetSdp(WHOLE + "m=audio 9 RTP/AVP 0\r\n"));
+    }
+
+    @Test public void descriptionCanArriveBeforeAnyPublicCandidate() throws Exception {
+        String initial = PeerSignal.initialSdp(WHOLE);
+        assertFalse(initial.contains("a=candidate:"));
+        String noPublicCandidate = PeerSignal.internetSdp(WHOLE.replace("1.1.1.1 43215", "192.168.1.3 43215"));
+        assertEquals(initial, noPublicCandidate);
+
+        String lateCandidate = "0\ncandidate:6 1 udp 50 1.1.1.1 43215 typ srflx raddr 192.168.1.3 rport 1234";
+        java.util.List<String> parts = PeerSignal.encode("i3", UUID.randomUUID().toString(), lateCandidate);
+        String[] restored = new String[parts.size()];
+        for (String part : parts) {
+            PeerSignal parsed = PeerSignal.read(part);
+            assertEquals("i3", parsed.type);
+            restored[parsed.index] = parsed.data;
+        }
+        PeerSignal.Candidate decoded = PeerSignal.Candidate.read(PeerSignal.decode(restored));
+        assertEquals("0", decoded.mid);
+        assertEquals("candidate:6 1 udp 50 1.1.1.1 43215 typ srflx", decoded.sdp);
+        assertThrows(IOException.class, () -> PeerSignal.Candidate.read(lateCandidate.replace("1.1.1.1", "fd00::1")));
+        assertThrows(IOException.class, () -> PeerSignal.Candidate.read(lateCandidate.replace("typ srflx", "typ relay")));
     }
 
     @Test public void signalChunksFitEncryptedMailboxesAndReassemble() throws Exception {

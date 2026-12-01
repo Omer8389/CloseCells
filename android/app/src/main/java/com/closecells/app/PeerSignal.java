@@ -51,7 +51,7 @@ final class PeerSignal {
 
     static PeerSignal read(String text) throws IOException {
         String[] fields = text.split("\\.", 5);
-        if (fields.length != 5 || !(fields[0].equals("o") || fields[0].equals("a"))
+        if (fields.length != 5 || !fields[0].matches("[oa]|i[0-9]{1,2}")
                 || !fields[1].matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
                 || !fields[2].matches("[0-9]{1,2}") || !fields[3].matches("[0-9]{1,2}")
                 || !fields[4].matches("[A-Za-z0-9_-]{1," + PART_SIZE + "}")) {
@@ -73,29 +73,32 @@ final class PeerSignal {
                 if (plain.size() + size > MAX_SDP) throw new IOException("ICE description is too large");
                 plain.write(buffer, 0, size);
             }
-            return internetSdp(new String(plain.toByteArray(), StandardCharsets.UTF_8));
+            return new String(plain.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 
     static String internetSdp(String sdp) throws IOException {
+        return filterSdp(sdp, true);
+    }
+
+    static String initialSdp(String sdp) throws IOException {
+        return filterSdp(sdp, false);
+    }
+
+    private static String filterSdp(String sdp, boolean includeCandidates) throws IOException {
         StringBuilder filtered = new StringBuilder();
         int channels = 0;
-        int candidates = 0;
         for (String line : sdp.split("\\r?\\n")) {
             if (line.startsWith("m=")) {
                 if (!line.startsWith("m=application ")) throw new IOException("Unexpected media in ICE description");
                 channels++;
             }
             if (line.startsWith("a=candidate:")) {
-                String[] fields = line.split(" +");
-                if (fields.length < 8 || !"1".equals(fields[1]) || !"UDP".equalsIgnoreCase(fields[2])
-                        || !"typ".equals(fields[6]) || !(fields[7].equals("host") || fields[7].equals("srflx"))
-                        || !publicAddress(fields[4])) continue;
-                // ICE related addresses are not needed for connectivity checks.
-                line = String.join(" ", java.util.Arrays.copyOf(fields, 8));
-                candidates++;
+                String candidate = includeCandidates ? publicCandidate(line.substring(2)) : null;
+                if (candidate == null) continue;
+                line = "a=" + candidate;
             }
-            if (line.startsWith("a=remote-candidates:")) continue;
+            if (line.startsWith("a=remote-candidates:") || line.equals("a=end-of-candidates")) continue;
             if (line.startsWith("c=IN IP4 ")) line = "c=IN IP4 0.0.0.0";
             if (line.startsWith("c=IN IP6 ")) line = "c=IN IP6 ::";
             if (line.startsWith("o=")) {
@@ -106,8 +109,44 @@ final class PeerSignal {
             }
             filtered.append(line).append("\r\n");
         }
-        if (channels != 1 || candidates == 0) throw new IOException("No public direct ICE candidate");
+        if (channels != 1) throw new IOException("Exactly one data channel is required");
         return filtered.toString();
+    }
+
+    static String publicCandidate(String candidate) {
+        if (candidate.length() > 512 || !candidate.startsWith("candidate:") || candidate.indexOf('\n') >= 0
+                || candidate.indexOf('\r') >= 0) return null;
+        String[] fields = candidate.trim().split(" +");
+        if (fields.length < 8 || !fields[0].matches("candidate:[A-Za-z0-9+/]{1,32}")
+                || !"1".equals(fields[1]) || !"UDP".equalsIgnoreCase(fields[2])
+                || !fields[3].matches("[0-9]{1,10}") || !fields[5].matches("[0-9]{1,5}")
+                || Integer.parseInt(fields[5]) == 0 || Integer.parseInt(fields[5]) > 65535
+                || !"typ".equals(fields[6]) || !(fields[7].equals("host") || fields[7].equals("srflx"))
+                || !publicAddress(fields[4])) return null;
+        // Keep only the public endpoint. Related addresses can reveal private interfaces.
+        return String.join(" ", java.util.Arrays.copyOf(fields, 8));
+    }
+
+    static boolean validMid(String mid) {
+        return mid != null && mid.matches("[A-Za-z0-9_-]{1,32}");
+    }
+
+    static final class Candidate {
+        final String mid;
+        final String sdp;
+
+        private Candidate(String mid, String sdp) {
+            this.mid = mid;
+            this.sdp = sdp;
+        }
+
+        static Candidate read(String text) throws IOException {
+            int separator = text.indexOf('\n');
+            if (separator <= 0 || !validMid(text.substring(0, separator))) throw new IOException("Invalid ICE media ID");
+            String candidate = publicCandidate(text.substring(separator + 1));
+            if (candidate == null) throw new IOException("Invalid public ICE candidate");
+            return new Candidate(text.substring(0, separator), candidate);
+        }
     }
 
     private static boolean publicAddress(String value) {

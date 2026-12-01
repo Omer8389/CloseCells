@@ -17,6 +17,8 @@ import org.webrtc.SessionDescription;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -30,12 +32,14 @@ final class PeerTransport implements AutoCloseable {
     private static final int MAX_SESSIONS = 12;
     private static final int MAX_FRAME = 1200;
     private static final long SESSION_LIFETIME = 5 * 60_000;
-    private static final long NEGOTIATION_LIFETIME = 25_000;
+    private static final long NEGOTIATION_LIFETIME = 30_000;
+    private static final int MAX_CANDIDATES = 24;
     private static boolean initialized;
 
     interface Listener {
         boolean signal(String peer, List<String> parts);
         void received(String peer, String frame);
+        void status(String peer, String message);
         void changed();
     }
 
@@ -47,6 +51,7 @@ final class PeerTransport implements AutoCloseable {
     private final Map<String, Long> cooldown = new HashMap<>();
     private final Map<String, Packet> assemblies = new LinkedHashMap<>();
     private final Map<String, Long> completed = new LinkedHashMap<>();
+    private final Map<String, EarlyCandidates> earlyCandidates = new LinkedHashMap<>();
     private boolean closed;
 
     PeerTransport(Context context, Handler handler, String self, Listener listener) {
@@ -71,13 +76,13 @@ final class PeerTransport implements AutoCloseable {
         if (session != null) {
             try {
                 DataChannel data = session.connection.createDataChannel(CHANNEL, new DataChannel.Init());
-                if (data == null) closeSession(session);
+                if (data == null) fail(session, "P2P veri kanalı açılamadı");
                 else {
                     session.attach(data);
                     session.connection.createOffer(localDescription(session), new MediaConstraints());
                 }
             } catch (RuntimeException failure) {
-                closeSession(session);
+                fail(session, "P2P başlatılamadı");
             }
         }
         return false;
@@ -102,6 +107,7 @@ final class PeerTransport implements AutoCloseable {
         long now = SystemClock.elapsedRealtime();
         assemblies.values().removeIf(packet -> packet.expires <= now);
         completed.values().removeIf(expires -> expires <= now);
+        earlyCandidates.values().removeIf(batch -> batch.expires <= now);
         String key = peer + "." + part.session + "." + part.type;
         if (completed.containsKey(key)) return;
         Packet packet = assemblies.get(key);
@@ -120,7 +126,30 @@ final class PeerTransport implements AutoCloseable {
         assemblies.remove(key);
         if (completed.size() == MAX_SESSIONS * 4) completed.remove(completed.keySet().iterator().next());
         completed.put(key, now + PeerSignal.LIFETIME);
-        applyDescription(peer, part, PeerSignal.decode(packet.parts));
+        String description = PeerSignal.decode(packet.parts);
+        if (part.type.startsWith("i")) {
+            addCandidate(peer, part.session, PeerSignal.Candidate.read(description), now);
+        } else {
+            applyDescription(peer, part, PeerSignal.internetSdp(description));
+        }
+    }
+
+    private void addCandidate(String peer, String id, PeerSignal.Candidate candidate, long now) {
+        Session current = sessions.get(peer);
+        if (current != null && current.id.equals(id)) {
+            current.addCandidate(candidate);
+            return;
+        }
+        String key = peer + "." + id;
+        EarlyCandidates batch = earlyCandidates.get(key);
+        if (batch == null) {
+            if (earlyCandidates.size() >= MAX_SESSIONS * 2) {
+                earlyCandidates.remove(earlyCandidates.keySet().iterator().next());
+            }
+            batch = new EarlyCandidates(now + PeerSignal.LIFETIME);
+            earlyCandidates.put(key, batch);
+        }
+        if (batch.candidates.size() < MAX_CANDIDATES) batch.candidates.add(candidate);
     }
 
     private void applyDescription(String peer, PeerSignal part, String sdp) {
@@ -145,10 +174,18 @@ final class PeerTransport implements AutoCloseable {
     private void setRemote(Session session, SessionDescription.Type type, String sdp, Runnable installed) {
         try {
             session.connection.setRemoteDescription(new DescriptionObserver(session) {
-                @Override public void onSetSuccess() { dispatch(session, installed); }
+                @Override public void onSetSuccess() {
+                    dispatch(session, () -> {
+                        session.remoteReady = true;
+                        for (PeerSignal.Candidate candidate : session.pending) session.addCandidate(candidate);
+                        session.pending.clear();
+                        listener.status(session.peer, "P2P bağlantı yolu sınanıyor");
+                        installed.run();
+                    });
+                }
             }, new SessionDescription(type, sdp));
         } catch (RuntimeException invalid) {
-            closeSession(session);
+            fail(session, "P2P bağlantı bilgisi kabul edilmedi");
         }
     }
 
@@ -157,11 +194,7 @@ final class PeerTransport implements AutoCloseable {
             @Override public void onCreateSuccess(SessionDescription sdp) {
                 dispatch(session, () -> session.connection.setLocalDescription(new DescriptionObserver(session) {
                     @Override public void onSetSuccess() {
-                        dispatch(session, () -> {
-                            session.localReady = true;
-                            if (session.gathered) session.publish();
-                            else handler.postDelayed(() -> dispatch(session, session::publish), 3500);
-                        });
+                        dispatch(session, () -> session.publishDescription(sdp.description));
                     }
                 }, sdp));
             }
@@ -172,19 +205,34 @@ final class PeerTransport implements AutoCloseable {
         if (sessions.size() >= MAX_SESSIONS) return null;
         Session session = new Session(peer, id, offerer);
         try {
-            PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(java.util.Collections.singletonList(
-                    PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()));
+            PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(Arrays.asList(
+                    PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+                    PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()));
             config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
             session.connection = factory.createPeerConnection(config, session);
-            if (session.connection == null) return null;
+            if (session.connection == null) {
+                listener.status(peer, "P2P bağlantısı başlatılamadı");
+                cooldown.put(peer, SystemClock.elapsedRealtime() + DirectDelivery.CONNECT_MS);
+                return null;
+            }
             sessions.put(peer, session);
+            EarlyCandidates batch = earlyCandidates.remove(peer + "." + id);
+            if (batch != null && batch.expires > SystemClock.elapsedRealtime()) {
+                session.pending.addAll(batch.candidates);
+            }
+            listener.status(peer, "P2P bağlantısı kuruluyor");
             handler.postDelayed(() -> {
-                if (active(session) && !session.open()) closeSession(session);
+                if (active(session) && !session.open()) {
+                    fail(session, session.timeoutStatus());
+                }
             }, NEGOTIATION_LIFETIME);
-            handler.postDelayed(() -> { if (active(session)) closeSession(session); }, SESSION_LIFETIME);
+            handler.postDelayed(() -> {
+                if (active(session)) fail(session, "P2P bağlantısı yeniden kurulacak");
+            }, SESSION_LIFETIME);
             return session;
         } catch (RuntimeException unavailable) {
             cooldown.put(peer, SystemClock.elapsedRealtime() + DirectDelivery.CONNECT_MS);
+            listener.status(peer, "P2P bağlantısı başlatılamadı");
             return null;
         }
     }
@@ -193,11 +241,15 @@ final class PeerTransport implements AutoCloseable {
         return !closed && sessions.get(session.peer) == session;
     }
 
+    boolean isNegotiating() {
+        return sessions.values().stream().anyMatch(session -> !session.open());
+    }
+
     private void dispatch(Session session, Runnable task) {
         handler.post(() -> {
             if (!active(session)) return;
             try { task.run(); }
-            catch (RuntimeException failure) { closeSession(session); }
+            catch (RuntimeException failure) { fail(session, "P2P bağlantısı kesildi"); }
         });
     }
 
@@ -214,10 +266,20 @@ final class PeerTransport implements AutoCloseable {
         listener.changed();
     }
 
+    private void fail(Session session, String reason) {
+        if (!active(session)) return;
+        listener.status(session.peer, reason);
+        closeSession(session);
+    }
+
     void reset() {
-        for (Session session : new java.util.ArrayList<>(sessions.values())) closeSession(session);
+        for (Session session : new ArrayList<>(sessions.values())) {
+            if (!closed) listener.status(session.peer, "Ağ değişti · P2P yeniden kurulacak");
+            closeSession(session);
+        }
         cooldown.clear();
         assemblies.clear();
+        earlyCandidates.clear();
     }
 
     @Override public void close() {
@@ -238,6 +300,13 @@ final class PeerTransport implements AutoCloseable {
         }
     }
 
+    private static final class EarlyCandidates {
+        final List<PeerSignal.Candidate> candidates = new ArrayList<>();
+        final long expires;
+
+        EarlyCandidates(long expires) { this.expires = expires; }
+    }
+
     private class DescriptionObserver implements SdpObserver {
         final Session session;
 
@@ -245,8 +314,12 @@ final class PeerTransport implements AutoCloseable {
 
         @Override public void onCreateSuccess(SessionDescription sdp) {}
         @Override public void onSetSuccess() {}
-        @Override public void onCreateFailure(String reason) { dispatch(session, () -> closeSession(session)); }
-        @Override public void onSetFailure(String reason) { dispatch(session, () -> closeSession(session)); }
+        @Override public void onCreateFailure(String reason) {
+            dispatch(session, () -> fail(session, "P2P bağlantı bilgisi oluşturulamadı"));
+        }
+        @Override public void onSetFailure(String reason) {
+            dispatch(session, () -> fail(session, "P2P bağlantı bilgisi kabul edilmedi"));
+        }
     }
 
     private final class Session implements PeerConnection.Observer {
@@ -254,12 +327,14 @@ final class PeerTransport implements AutoCloseable {
         final String id;
         final boolean offerer;
         final LinkedHashSet<String> candidates = new LinkedHashSet<>();
+        final List<PeerSignal.Candidate> pending = new ArrayList<>();
         PeerConnection connection;
         DataChannel channel;
-        boolean localReady;
-        boolean gathered;
         boolean published;
         boolean hasAnswer;
+        boolean remoteReady;
+        int sentCandidates;
+        int receivedCandidates;
 
         Session(String peer, String id, boolean offerer) {
             this.peer = peer;
@@ -271,24 +346,39 @@ final class PeerTransport implements AutoCloseable {
             return channel != null && channel.state() == DataChannel.State.OPEN;
         }
 
-        void publish() {
-            if (!localReady || published) return;
-            SessionDescription description = connection.getLocalDescription();
-            if (description == null) return;
+        String timeoutStatus() {
+            if (offerer && !hasAnswer) return "P2P karşı telefondan yanıt alamadı";
+            if (sentCandidates == 0 && receivedCandidates == 0) return "P2P için uygun internet adresi bulunamadı";
+            return "P2P bağlantısı zaman aşımına uğradı";
+        }
+
+        void publishDescription(String description) {
+            if (published) return;
             try {
-                // Some native versions include candidates in getLocalDescription already.
-                StringBuilder sdp = new StringBuilder();
-                for (String line : description.description.split("\\r?\\n")) {
-                    if (line.startsWith("a=candidate:")) candidates.add(line);
-                    else if (!line.equals("a=end-of-candidates")) sdp.append(line).append("\r\n");
+                published = listener.signal(peer, PeerSignal.encode(offerer ? "o" : "a", id,
+                        PeerSignal.initialSdp(description)));
+                if (!published) {
+                    fail(this, "P2P bağlantı bilgisi gönderilemedi");
+                    return;
                 }
-                for (String candidate : candidates) sdp.append(candidate).append("\r\n");
-                List<String> parts = PeerSignal.encode(offerer ? "o" : "a", id,
-                        PeerSignal.internetSdp(sdp.toString()));
-                published = listener.signal(peer, parts);
-                if (!published) closeSession(this);
-            } catch (IOException noCandidate) {
-                if (gathered) closeSession(this);
+                if (offerer && !remoteReady) listener.status(peer, "P2P karşı telefonun yanıtını bekliyor");
+                for (String candidate : candidates) publishCandidate(candidate);
+            } catch (IOException invalid) {
+                fail(this, "P2P bağlantı bilgisi oluşturulamadı");
+            }
+        }
+
+        void publishCandidate(String candidate) throws IOException {
+            if (sentCandidates >= MAX_CANDIDATES) return;
+            if (listener.signal(peer, PeerSignal.encode("i" + sentCandidates, id, candidate))) sentCandidates++;
+        }
+
+        void addCandidate(PeerSignal.Candidate candidate) {
+            if (!remoteReady) {
+                if (pending.size() < MAX_CANDIDATES) pending.add(candidate);
+            } else if (receivedCandidates < MAX_CANDIDATES) {
+                connection.addIceCandidate(new IceCandidate(candidate.mid, 0, candidate.sdp));
+                receivedCandidates++;
             }
         }
 
@@ -303,8 +393,12 @@ final class PeerTransport implements AutoCloseable {
                 @Override public void onBufferedAmountChange(long amount) {}
                 @Override public void onStateChange() {
                     dispatch(Session.this, () -> {
-                        if (open()) listener.changed();
-                        else if (channel.state() == DataChannel.State.CLOSED) closeSession(Session.this);
+                        if (open()) {
+                            listener.status(peer, "P2P bağlı");
+                            listener.changed();
+                        } else if (channel.state() == DataChannel.State.CLOSED) {
+                            fail(Session.this, "P2P veri kanalı kapandı");
+                        }
                     });
                 }
                 @Override public void onMessage(DataChannel.Buffer buffer) {
@@ -315,25 +409,29 @@ final class PeerTransport implements AutoCloseable {
                     dispatch(Session.this, () -> listener.received(peer, frame));
                 }
             });
-            if (open()) listener.changed();
+            if (open()) {
+                listener.status(peer, "P2P bağlı");
+                listener.changed();
+            }
         }
 
         @Override public void onIceCandidate(IceCandidate candidate) {
             dispatch(this, () -> {
-                if (candidates.size() < 48) candidates.add("a=" + candidate.sdp);
+                String sanitized = PeerSignal.publicCandidate(candidate.sdp);
+                if (sanitized == null || !PeerSignal.validMid(candidate.sdpMid)) return;
+                String part = candidate.sdpMid + "\n" + sanitized;
+                if (candidates.size() >= MAX_CANDIDATES || !candidates.add(part) || !published) return;
+                try { publishCandidate(part); }
+                catch (IOException failure) { fail(this, "P2P internet adresi gönderilemedi"); }
             });
         }
 
-        @Override public void onIceGatheringChange(PeerConnection.IceGatheringState state) {
-            if (state == PeerConnection.IceGatheringState.COMPLETE) dispatch(this, () -> {
-                gathered = true;
-                publish();
-            });
-        }
+        @Override public void onIceGatheringChange(PeerConnection.IceGatheringState state) {}
 
         @Override public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
             if (state == PeerConnection.IceConnectionState.FAILED || state == PeerConnection.IceConnectionState.CLOSED) {
-                dispatch(this, () -> closeSession(this));
+                dispatch(this, () -> fail(this, state == PeerConnection.IceConnectionState.FAILED
+                        ? "P2P için doğrudan ağ yolu bulunamadı" : "P2P bağlantısı kapandı"));
             }
         }
 
