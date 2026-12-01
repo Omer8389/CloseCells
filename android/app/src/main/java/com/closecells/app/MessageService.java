@@ -54,6 +54,9 @@ public final class MessageService extends Service {
     private final Map<String, SignalFrame> signalQueue = new LinkedHashMap<>();
     private final Map<String, String> peerStatus = new LinkedHashMap<>();
     private PeerTransport peers;
+    private AttachmentTransfer attachments;
+    private final Map<String, SignalFrame> attachmentQueue = new LinkedHashMap<>();
+    private long attachmentTraffic;
     private Network defaultNetwork;
     private boolean directUnavailable;
     private final Runnable relayPoll = this::pollRelay;
@@ -102,6 +105,27 @@ public final class MessageService extends Service {
         super.onCreate();
         running = this;
         state = getSharedPreferences("closecells", MODE_PRIVATE);
+        attachments = new AttachmentTransfer(this, state, main, new AttachmentTransfer.Route() {
+            @Override public boolean direct(String person, String frame) {
+                return peers != null && peers.sendExisting(person, frame);
+            }
+
+            @Override public void relay(String person, String frame) {
+                if (attachmentQueue.size() >= 96) return;
+                String key = java.util.UUID.randomUUID().toString();
+                attachmentQueue.put(key, new SignalFrame(person, frame, SystemClock.elapsedRealtime() + 30_000));
+                requestRelay();
+            }
+
+            @Override public void directProgress(String id) {
+                DirectDelivery attempt = attempts.get(id);
+                if (attempt != null) attempt.progress(SystemClock.elapsedRealtime());
+            }
+
+            @Override public boolean finish(String frame, String person, String id, boolean direct) {
+                return consume(frame, person, id, direct);
+            }
+        });
         notifications = getSystemService(NotificationManager.class);
         NotificationChannel connection = new NotificationChannel(
                 SERVICE_CHANNEL, "İnternet bağlantısı", NotificationManager.IMPORTANCE_LOW);
@@ -202,6 +226,7 @@ public final class MessageService extends Service {
         String access = state.getString(InternetRelay.ACCESS_KEY, "");
         if (origin.isEmpty() || access.isEmpty()) {
             signalQueue.clear();
+            attachmentQueue.clear();
             if (peers != null) peers.reset();
             return;
         }
@@ -254,7 +279,10 @@ public final class MessageService extends Service {
             }
             java.util.Collections.sort(messages);
             int checked = 0;
-            while (checked < messages.size() && outgoing.length() < 20) {
+            attachmentQueue.values().removeIf(frame -> frame.expires <= elapsed
+                    || !state.contains("contact." + frame.to));
+            int messageSlots = attachmentQueue.isEmpty() ? 20 : Math.max(outgoing.length() + 2, 8);
+            while (checked < messages.size() && outgoing.length() < messageSlots) {
                 String frame = messages.get(Math.floorMod(relayOffset, messages.size()));
                 relayOffset++;
                 checked++;
@@ -266,6 +294,12 @@ public final class MessageService extends Service {
                         outgoing.put(relayPacket(link.recipient, link.id, frame));
                     }
                 } catch (IOException | IllegalArgumentException ignored) { }
+            }
+            for (Map.Entry<String, SignalFrame> entry : attachmentQueue.entrySet()) {
+                if (outgoing.length() >= 20) break;
+                SignalFrame fileFrame = entry.getValue();
+                outgoing.put(relayPacket(fileFrame.to, entry.getKey(), fileFrame.frame));
+                sentSignals.add(entry.getKey());
             }
             expired.apply();
             for (java.util.Map.Entry<String, JSONObject> entry : relayReceived.entrySet()) {
@@ -315,6 +349,8 @@ public final class MessageService extends Service {
                 String to = item.optString("to");
                 SignalFrame signal = signalQueue.get(id);
                 if (sentSignals.contains(id) && signal != null && to.equals(signal.to)) signalQueue.remove(id);
+                SignalFrame fileFrame = attachmentQueue.get(id);
+                if (sentSignals.contains(id) && fileFrame != null && to.equals(fileFrame.to)) attachmentQueue.remove(id);
                 String saved = sentAcks.get(to + ":" + id);
                 String key = InternetRelay.ACK_PREFIX + id;
                 if (saved != null && saved.equals(state.getString(key, ""))) confirmed.remove(key);
@@ -342,7 +378,9 @@ public final class MessageService extends Service {
         else {
             boolean negotiating = (peers != null && peers.isNegotiating())
                     || attempts.values().stream().anyMatch(attempt -> !attempt.usesRelay());
-            main.postDelayed(relayPoll, negotiating || !signalQueue.isEmpty() ? 1200 : 6_000);
+            boolean transferring = !attachmentQueue.isEmpty() || attachments.active()
+                    || SystemClock.elapsedRealtime() < attachmentTraffic;
+            main.postDelayed(relayPoll, negotiating || transferring || !signalQueue.isEmpty() ? 1200 : 6_000);
         }
     }
 
@@ -411,7 +449,8 @@ public final class MessageService extends Service {
             try {
                 MessageLink message = MessageLink.read(frame, now);
                 if (message.signal || !state.contains("contact." + message.recipient)) {
-                    expired.remove(item.getKey());
+                    expired.remove(item.getKey()).remove(AttachmentTransfer.OUT + message.id);
+                    AttachmentFiles.file(this, message.id, ".sealed").delete();
                     attempts.remove(message.id);
                     continue;
                 }
@@ -420,7 +459,8 @@ public final class MessageService extends Service {
                     updatePeerStatus(message.recipient, "P2P başlatılamadı · HTTPS devrede");
                     break;
                 }
-                DirectDelivery attempt = attempts.computeIfAbsent(message.id, id -> new DirectDelivery(elapsed));
+                DirectDelivery attempt = attempts.computeIfAbsent(message.id, id -> state.contains(AttachmentTransfer.OUT + id) ? new DirectDelivery(elapsed, 18_000)
+                                : new DirectDelivery(elapsed));
                 if (attempt.usesRelay()) continue;
                 if (attempt.update(elapsed, () -> direct.sendOrConnect(message.recipient, frame, true))) {
                     fallback = true;
@@ -440,8 +480,10 @@ public final class MessageService extends Service {
                     waiting = true;
                 }
             } catch (IOException | IllegalArgumentException invalid) {
-                expired.remove(item.getKey());
-                attempts.remove(item.getKey().substring(OUTBOX.length()));
+                String id = item.getKey().substring(OUTBOX.length());
+                expired.remove(item.getKey()).remove(AttachmentTransfer.OUT + id);
+                if (ChatContent.uuid(id)) AttachmentFiles.file(this, id, ".sealed").delete();
+                attempts.remove(id);
             }
         }
         expired.apply();
@@ -475,8 +517,10 @@ public final class MessageService extends Service {
         if (signing.isEmpty()) return true;
         PublicKey recipient = signingKey(signing);
         if (!DeliveryReceipt.verifies(frame, link, recipient)) return true;
-        if (!ChatHistory.markDelivered(state, state.edit().remove(key), link.recipient, link.id,
+        SharedPreferences.Editor editor = state.edit().remove(key).remove(AttachmentTransfer.OUT + link.id);
+        if (!ChatHistory.markDelivered(state, editor, link.recipient, link.id,
                 direct ? "P2P" : "HTTPS").commit()) return false;
+        if (link.structured) AttachmentFiles.file(this, link.id, ".sealed").delete();
         attempts.remove(link.id);
         if (observer != null) observer.messageArrived(link.recipient);
         return true;
@@ -490,6 +534,13 @@ public final class MessageService extends Service {
     private boolean consume(String frame, String remoteSender, String remoteId, boolean direct) {
         try {
             if (frame.startsWith(DeliveryReceipt.PREFIX)) return receiveAck(frame, remoteSender, remoteId, direct);
+            if (frame.startsWith(AttachmentWire.PREFIX)) {
+                if (state.contains("contact." + remoteSender)) {
+                    if (!direct) attachmentTraffic = SystemClock.elapsedRealtime() + 15_000;
+                    attachments.receive(remoteSender, frame, direct);
+                }
+                return true;
+            }
             if (!frame.startsWith(MessageLink.PREFIX)) return true;
             long now = System.currentTimeMillis();
             MessageLink link = MessageLink.read(frame, now);
@@ -506,13 +557,19 @@ public final class MessageService extends Service {
                 }
                 return true;
             }
+            ChatContent content = link.structured ? ChatContent.read(text) : null;
+            String seenKey = "seen." + (link.structured ? link.sender + "." : "") + link.id;
+            boolean fresh = !state.contains(seenKey);
+            if (fresh && content != null && "F".equals(content.kind)
+                    && !attachments.complete(link, frame)) {
+                return attachments.offer(link, frame, content, direct);
+            }
             String ack = DeliveryReceipt.create(link, DeviceKeys.identity().getPrivate());
             SharedPreferences.Editor editor = state.edit();
             if (!direct) editor.putString(InternetRelay.ACK_PREFIX + link.id,
                     link.sender + "\n" + link.createdAt + "\n" + ack);
-            String seenKey = "seen." + link.id;
-            boolean fresh = !state.contains(seenKey);
             boolean visible = false;
+            boolean newRow = fresh;
             if (fresh) {
                 editor.putLong(seenKey, link.createdAt);
                 state.getAll().forEach((name, value) -> {
@@ -520,10 +577,15 @@ public final class MessageService extends Service {
                         editor.remove(name);
                     }
                 });
+                if (content != null && "G".equals(content.kind)) {
+                    newRow = TicTacToe.apply(state, editor, link.sender, content, false);
+                }
                 visible = observer != null && observer.isChatVisible(link.sender);
-                if (!visible) editor.putInt(UNREAD + link.sender, unread(state, link.sender) + 1)
+                if (newRow && !visible) editor.putInt(UNREAD + link.sender, unread(state, link.sender) + 1)
                         .putLong(LAST_UNREAD + link.sender, now);
-                ChatHistory.append(state, editor, link.sender, text, false, link);
+                if (newRow) ChatHistory.append(state, editor, link.sender,
+                        content == null ? text : content.label(), false, link, content == null ? null :
+                                "F".equals(content.kind) ? "F" : content.wire);
             }
             if (!editor.commit()) return false;
             if (direct && (peers == null || !peers.sendExisting(link.sender, ack))) {
@@ -532,7 +594,7 @@ public final class MessageService extends Service {
                 requestRelay();
             }
             if (fresh && observer != null) observer.messageArrived(link.sender);
-            if (fresh && !visible) refreshUnread(true);
+            if (newRow && !visible) refreshUnread(true);
             return true;
         } catch (IOException | GeneralSecurityException | IllegalArgumentException invalid) {
             return true;
@@ -623,6 +685,7 @@ public final class MessageService extends Service {
             catch (RuntimeException ignored) { }
             networkCallback = null;
         }
+        attachments.close();
         main.removeCallbacksAndMessages(null);
         relayWorker.shutdownNow();
         if (peers != null) peers.close();

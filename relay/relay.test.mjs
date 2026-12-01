@@ -56,3 +56,23 @@ test("wrong access key, wrong signing key and replay are rejected", async () => 
     assert.equal((await worker.fetch(request(a,[],[],token,nonce),env)).status,409);
   } finally { db.close(); }
 });
+
+test("HTTPS mailbox carries ordered attachment chunks and deletes consumed entries", async () => {
+  const db = createDatabase();
+  try {
+    const env = {DB:db,RELAY_ACCESS_KEY:token};
+    const sender = identity(), recipient = identity();
+    const outgoing = Array.from({length:12}, (_, i) => ({
+      to:recipient.id,
+      id:randomUUID(),
+      frame:"closecells://mesaj/a18." + Buffer.alloc(837, i).toString("base64url")
+    }));
+    const sent = await worker.fetch(request(sender,outgoing),env);
+    assert.equal(sent.status,200);
+    assert.equal((await sent.json()).accepted.length,outgoing.length);
+    const seen = await (await worker.fetch(request(recipient),env)).json();
+    assert.deepEqual(seen.inbox,outgoing.map(({id,frame}) => ({from:sender.id,id,frame})));
+    const receipts = seen.inbox.map(({from,id}) => ({from,id}));
+    assert.deepEqual((await (await worker.fetch(request(recipient,[],receipts),env)).json()).inbox,[]);
+  } finally { db.close(); }
+});

@@ -20,13 +20,19 @@ final class ChatHistory {
 
     static SharedPreferences.Editor append(SharedPreferences state, SharedPreferences.Editor editor, String person,
                                                 String message, boolean outgoing, MessageLink link) throws JSONException {
+        return append(state, editor, person, message, outgoing, link, null);
+    }
+
+    static SharedPreferences.Editor append(SharedPreferences state, SharedPreferences.Editor editor, String person,
+                                            String message, boolean outgoing, MessageLink link, String content)
+            throws JSONException {
         JSONArray existing = read(state, person);
         JSONArray limited = new JSONArray();
         for (int i = Math.max(0, existing.length() - 49); i < existing.length(); i++) {
             limited.put(existing.get(i));
         }
         limited.put(new JSONObject().put("text", message).put("outgoing", outgoing)
-                .put("id", link.id).put("time", link.createdAt).put("delivered", !outgoing));
+                .put("id", link.id).put("time", link.createdAt).put("delivered", !outgoing).put("content", content));
         return editor.putString(PREFIX + person, limited.toString());
     }
 

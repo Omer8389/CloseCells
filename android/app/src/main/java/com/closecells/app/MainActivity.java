@@ -57,7 +57,7 @@ public final class MainActivity extends Activity {
     private static final String REMOTE_OUT = "accept.remote.";
     private static final String ACCEPTED = "accept.confirmed.";
     private boolean resumed;
-    private static final int PICK_ATTACHMENT = 52;
+    private ChatAttachments attachments;
     private String activePerson;
     private LinearLayout activeTranscript;
     private TextView chatRelayStatus;
@@ -79,6 +79,8 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         state = getSharedPreferences("closecells", MODE_PRIVATE);
+        attachments = new ChatAttachments(this, state, this::updateChat);
+        attachments.restore(savedInstanceState);
         getWindow().setStatusBarColor(FOREST);
         getWindow().setNavigationBarColor(SURFACE);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -168,6 +170,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle state) {
         state.putString("open-chat", activePerson);
+        attachments.save(state);
         super.onSaveInstanceState(state);
     }
 
@@ -184,11 +187,13 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == 81) MessageService.refreshBadge();
+        if (request == ChatAttachments.LOCATION) attachments.locationResult();
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        attachments.stopLocation();
         state.unregisterOnSharedPreferenceChangeListener(relayStatusListener);
         MessageService.detach(messageObserver);
     }
@@ -200,10 +205,7 @@ public final class MainActivity extends Activity {
             if (result == RESULT_OK && data != null && data.getData() != null) importRelaySettings(data.getData());
             return;
         }
-        if (request == PICK_ATTACHMENT && result == RESULT_OK) {
-            notice("Ek seçildi", "Bu test sürümünde ekler henüz gönderilemiyor.");
-            return;
-        }
+        if (attachments.result(request, result, data)) return;
         if (request != OPEN_INVITATION || result != RESULT_OK || data == null || data.getData() == null) return;
         readInvitation(data.getData());
     }
@@ -844,7 +846,7 @@ public final class MainActivity extends Activity {
             bubble.setOrientation(LinearLayout.VERTICAL);
             bubble.setPadding(dp(11), dp(7), dp(11), dp(7));
             bubble.setBackground(ripple(outgoing ? MINT : Color.rgb(227, 237, 249), 14));
-            TextView body = text((outgoing ? "↑↑ " : "↓ ") + item.optString("text"), 16, TEXT);
+            TextView body = text((outgoing ? "↑↑ " : "↓ ") + attachments.presentation(person, item), 16, TEXT);
             body.setMaxWidth(Math.min(dp(320), getResources().getDisplayMetrics().widthPixels * 7 / 10));
             bubble.addView(body);
             long time = item.optLong("time");
@@ -864,6 +866,9 @@ public final class MainActivity extends Activity {
             transcript.addView(bubble, params);
             int index = i;
             bubble.setFocusable(true);
+            if (!item.optString("content").isEmpty()) {
+                bubble.setOnClickListener(view -> attachments.open(person, item));
+            }
             bubble.setOnLongClickListener(view -> {
                 confirmDeleteMessage(person, item, index);
                 return true;
@@ -878,7 +883,14 @@ public final class MainActivity extends Activity {
                 .setMessage("Mesaj bu telefondaki sohbetten silinecek.")
                 .setNegativeButton("Vazgeç", null)
                 .setPositiveButton("Sil", (dialog, which) -> {
-                    if (ChatHistory.remove(state, person, item, index)) updateChat(person);
+                    if (ChatHistory.remove(state, person, item, index)) {
+                        String id = item.optString("id");
+                        if ("F".equals(item.optString("content")) && ChatContent.uuid(id)) {
+                            if (item.optBoolean("outgoing")) state.edit().remove(AttachmentTransfer.OUT + id).apply();
+                            AttachmentFiles.clean(this, ChatAttachments.fileId(person, item));
+                        }
+                        updateChat(person);
+                    }
                     else notice("Mesaj silinemedi", "Telefonun depolama alanını kontrol et.");
                 }).show();
     }
@@ -1001,6 +1013,8 @@ public final class MainActivity extends Activity {
     }
 
     private void showAttachments() {
+        String person = activePerson;
+        if (person == null) return;
         View focused = getCurrentFocus();
         if (focused != null) getSystemService(android.view.inputmethod.InputMethodManager.class)
                 .hideSoftInputFromWindow(focused.getWindowToken(), 0);
@@ -1018,17 +1032,17 @@ public final class MainActivity extends Activity {
         content.addView(first);
         content.addView(second);
         attachmentTile(first, sheet, "Galeri", R.drawable.ic_attach_gallery, 0xFFE1EDF9,
-                () -> pickAttachment(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")));
+                () -> attachments.pick(person, ChatAttachments.GALLERY));
         attachmentTile(first, sheet, "Kamera", R.drawable.ic_attach_camera, 0xFFF6E4EC,
-                () -> pickAttachment(new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)));
+                () -> attachments.pick(person, ChatAttachments.CAMERA));
         attachmentTile(first, sheet, "Konum", R.drawable.ic_attach_location, 0xFFDAF3E7,
-                () -> notice("Konum", "Konum paylaşımı henüz etkin değil."));
+                () -> attachments.locate(person));
         attachmentTile(second, sheet, "Kişi", R.drawable.ic_attach_person, 0xFFE1EDF9,
-                () -> pickAttachment(new Intent(Intent.ACTION_PICK, android.provider.ContactsContract.Contacts.CONTENT_URI)));
+                () -> attachments.pick(person, ChatAttachments.CONTACT));
         attachmentTile(second, sheet, "Belge", R.drawable.ic_attach_document, 0xFFEAE3F6,
-                () -> pickAttachment(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")));
+                () -> attachments.pick(person, ChatAttachments.DOCUMENT));
         attachmentTile(second, sheet, "Oyun", R.drawable.ic_attach_game, 0xFFF7EDD8,
-                () -> notice("Oyun", "Sohbet oyunları henüz etkin değil."));
+                () -> attachments.invite(person));
         sheet.setContentView(content);
         sheet.show();
         android.view.Window window = sheet.getWindow();
@@ -1063,14 +1077,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void pickAttachment(Intent intent) {
-        try {
-            startActivityForResult(intent, PICK_ATTACHMENT);
-        } catch (android.content.ActivityNotFoundException unavailable) {
-            notice("Ek seçilemedi", "Bu telefonda uygun bir uygulama bulunamadı.");
-        }
-    }
-
     private void sendChat(String person, EditText composer, TextView status) {
         if (!state.contains(ENCRYPTION + person)) {
             status.setText("Bu kişiyle yeni bir davet paylaş.");
@@ -1100,6 +1106,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateChat(String person) {
+        attachments.refreshGame(person);
         renderContacts();
         if (person.equals(activePerson) && activeTranscript != null) redrawTranscript(person, activeTranscript);
     }

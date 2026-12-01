@@ -13,7 +13,7 @@ function initial(description) {
     return {type: description.type, sdp: result.stdout};
 }
 
-async function exchange(oneCandidateFrom) {
+async function exchange(oneCandidateFrom, frame) {
     const a = new RTCPeerConnection({iceServers: []});
     const b = new RTCPeerConnection({iceServers: []});
     let resolveCandidate;
@@ -30,7 +30,7 @@ async function exchange(oneCandidateFrom) {
             const responder = event.channel;
             responder.onmessage = received => responder.send("ACK " + received.data);
         };
-        channel.onopen = () => channel.send("demo-frame");
+        channel.onopen = () => channel.send(frame);
         channel.onmessage = received => resolve(received.data);
     });
     let deadline;
@@ -50,7 +50,7 @@ async function exchange(oneCandidateFrom) {
             await candidateTarget.addIceCandidate(late);
             return exchanged;
         };
-        assert.equal(await Promise.race([run(), timedOut]), "ACK demo-frame");
+        assert.equal(await Promise.race([run(), timedOut]), "ACK " + frame);
         console.log("PASS: candidate-free offer/answer with delayed " + oneCandidateFrom + " candidate, data and receipt");
     } finally {
         clearTimeout(deadline);
@@ -61,8 +61,10 @@ async function exchange(oneCandidateFrom) {
 }
 
 (async () => {
-    await exchange("offer");
-    await exchange("answer");
+    await exchange("offer", "demo-frame");
+    await exchange("answer", "demo-frame");
+    const data = Buffer.alloc(12 * 1024 + 37, 17).toString("base64url");
+    await exchange("offer", "closecells://mesaj/a18." + data);
     process.exit(0);
 })().catch(error => {
     console.error(error.message);

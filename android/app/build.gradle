@@ -7,11 +7,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.closecells.app.p2pdiagnostictest'
+        applicationId 'com.closecells.app.attachmenttest'
         minSdk 26
         targetSdk 34
-        versionCode 17
-        versionName '0.17-test'
+        versionCode 18
+        versionName '0.18-test'
     }
 
     compileOptions {

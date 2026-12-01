@@ -92,8 +92,10 @@ final class PeerTransport implements AutoCloseable {
         Session session = sessions.get(peer);
         if (session == null || !session.open()) return false;
         byte[] bytes = frame.getBytes(StandardCharsets.US_ASCII);
-        if (bytes.length > MAX_FRAME) return false;
+        boolean attachment = frame.startsWith(AttachmentWire.PREFIX);
+        if (bytes.length > (attachment ? AttachmentWire.DIRECT_FRAME : MAX_FRAME)) return false;
         try {
+            if (attachment && session.channel.bufferedAmount() > 256 * 1024) return false;
             return session.channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false));
         } catch (RuntimeException failure) {
             closeSession(session);
@@ -402,11 +404,13 @@ final class PeerTransport implements AutoCloseable {
                     });
                 }
                 @Override public void onMessage(DataChannel.Buffer buffer) {
-                    if (buffer.binary || buffer.data.remaining() > MAX_FRAME) return;
+                    if (buffer.binary || buffer.data.remaining() > AttachmentWire.DIRECT_FRAME) return;
                     byte[] bytes = new byte[buffer.data.remaining()];
                     buffer.data.get(bytes);
                     String frame = new String(bytes, StandardCharsets.US_ASCII);
-                    dispatch(Session.this, () -> listener.received(peer, frame));
+                    if (bytes.length <= MAX_FRAME || frame.startsWith(AttachmentWire.PREFIX)) {
+                        dispatch(Session.this, () -> listener.received(peer, frame));
+                    }
                 }
             });
             if (open()) {
