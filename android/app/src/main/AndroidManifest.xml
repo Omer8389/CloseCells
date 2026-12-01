@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:allowBackup="false"
-        android:label="CloseCells 0.05"
+        android:label="CloseCells 0.06"
         android:icon="@drawable/ic_closecells"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
@@ -15,13 +16,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="closecells" android:host="davet" />
-                <data android:scheme="closecells" android:host="mesaj" />
-            </intent-filter>
         </activity>
+        <provider
+            android:name=".InvitationFiles"
+            android:authorities="${applicationId}.invitations"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

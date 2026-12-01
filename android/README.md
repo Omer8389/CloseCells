@@ -1,10 +1,10 @@
-# CloseCells 0.05 Android test sürümü
+# CloseCells 0.06 Android test sürümü
 
-İki telefona aynı APK’yı kurun. Bu test paketi 0.04’ün yanına kurulur.
+İki telefona aynı APK’yı kurup CloseCells 0.06’yı açın. Test sürümü önceki sürümlerin yanına kurulur ve kendi kişi listesine sahiptir.
 
-1. Telefon A’da **⋮ → Davet bağlantısı → Telefon numarasına SMS daveti** yolunu açın. Telefon B’nin numarasını girin ve SMS uygulamasında gönderin.
-2. B, daveti CloseCells’te açıp kabul bağlantısını A’ya geri yollar. A kabul bağlantısını açıp kişiyi listesine ekler. Mesaj uygulaması bağlantıyı açmıyorsa CloseCells’te **Gelen bağlantıyı yapıştır** seçeneğini kullanın.
-3. A, listedeki kişiye dokunup kısa bir mesaj yazar ve **Mesajı hazırla** seçeneğiyle şifreli bağlantıyı paylaşır. B, bağlantıyı 0.05’te açıp mesajı okur ve aynı yolla yanıtlar.
-4. Bağlantıyı tekrar açınca aynı mesaj yeniden eklenmemelidir. Kişiye basılı tutup **Kişiyi sil** seçeneğini deneyin. İşlem o telefondaki kişi kaydını ve sohbetini siler.
+1. A telefonunda **⋮ → Davet bağlantısı → Davet paylaş** yoluyla WhatsApp veya başka bir mesaj uygulaması seçin ve davet belgesini gönderin.
+2. B telefonunda belgeyi indirip CloseCells’te **⋮ → Davet bağlantısı → Davet veya kabul dosyasını aç** ile seçin. Gönderenin adıyla gelen daveti kabul edin ve oluşan kabul belgesini A’ya geri yollayın.
+3. A, kabul belgesini aynı menüden açıp B’yi listesine ekler.
+4. İki cihazı aynı Wi-Fi ağına bağlayın ve CloseCells’i ekranda açık tutun. Kişiye dokunup klavyeden örneğin **Merhaba 👋** yazın ve **Gönder**’e basın. B’de mesaj ve emoji görünmeli, A’da **Teslim edildi** yazmalıdır. Aynı denemeyi ters yönde yapın.
 
-Numara, SMS uygulamasındaki alıcıyı doldurur. Eşleşme davet ve kabul akışıyla tamamlanır. İlk mesaj denemesinde başka bir uygulama şifreli bağlantıyı taşır. CloseCells sohbet kaydı cihazda yerel olarak tutulur. Android Studio’da `android` dizininden `gradle testDebugUnitTest assembleDebug` çalıştırılabilir.
+Yerel ağın cihazlar arası trafiğe izin vermesi gerekir. Farklı ağlar ve arka plan teslimi bu paketin kapsamında değildir. Klavyenin Unicode emojileri desteklenir. Test mesajının sınırı 160 UTF-8 bayttır. Android Studio’da `android` dizininden `gradle testDebugUnitTest assembleDebug` çalıştırılabilir.
