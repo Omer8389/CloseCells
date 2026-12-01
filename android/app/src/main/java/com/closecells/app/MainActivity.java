@@ -63,6 +63,14 @@ public final class MainActivity extends Activity {
     private static final int PICK_ATTACHMENT = 52;
     private String activePerson;
     private LinearLayout activeTranscript;
+    private TextView chatRelayStatus;
+    private TextView relaySettingsStatus;
+    private final SharedPreferences.OnSharedPreferenceChangeListener relayStatusListener = (prefs, key) -> {
+        if (InternetRelay.URL_KEY.equals(key) || InternetRelay.ACCESS_KEY.equals(key)
+                || InternetRelay.LAST_SUCCESS_KEY.equals(key) || InternetRelay.ERROR_KEY.equals(key)) {
+            updateRelayStatus();
+        }
+    };
 
     private final Locale turkish = new Locale("tr", "TR");
     private SharedPreferences state;
@@ -135,6 +143,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        state.registerOnSharedPreferenceChangeListener(relayStatusListener);
+        updateRelayStatus();
         MessageService.attach(localMessages);
         startForegroundService(new Intent(this, MessageService.class));
         renderContacts();
@@ -187,6 +197,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        state.unregisterOnSharedPreferenceChangeListener(relayStatusListener);
         handler.removeCallbacks(sendAcceptances);
         MessageService.detach(localMessages);
     }
@@ -225,6 +236,7 @@ public final class MainActivity extends Activity {
     private void showHome() {
         activePerson = null;
         activeTranscript = null;
+        chatRelayStatus = null;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(SURFACE);
@@ -427,16 +439,29 @@ public final class MainActivity extends Activity {
 
     private static final int PICK_RELAY_SETTINGS = 108;
 
+    private String relayStatus(boolean settings) {
+        if (state.getString(InternetRelay.ACCESS_KEY, "").isEmpty()) {
+            return settings ? "İki telefonda da aynı ayar dosyasını aç." : "İnternet aktarımını kur";
+        }
+        String error = state.getString(InternetRelay.ERROR_KEY, "");
+        if (!error.isEmpty()) return error;
+        long last = state.getLong(InternetRelay.LAST_SUCCESS_KEY, 0);
+        if (last == 0) return "Ayarlar kaydedildi. İnternet bağlantısı sınanıyor…";
+        if (settings) return "Aktarıcı bağlı · "
+                + android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(last));
+        return "İnternet aktarımı bağlı";
+    }
+
+    private void updateRelayStatus() {
+        if (chatRelayStatus != null) chatRelayStatus.setText(relayStatus(false));
+        if (relaySettingsStatus != null) relaySettingsStatus.setText(relayStatus(true));
+    }
+
     private void editRelay() {
         LinearLayout fields = new LinearLayout(this);
         fields.setOrientation(LinearLayout.VERTICAL);
         fields.setPadding(dp(18), dp(7), dp(18), dp(4));
-        TextView status = text("", 14, MUTED);
-        long last = state.getLong("relay-last-success", 0);
-        String error = state.getString(InternetRelay.ERROR_KEY, "");
-        status.setText(!error.isEmpty() ? error : last > 0 ? "Son başarılı bağlantı: "
-                + android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(last))
-                : "Ayar dosyanı açarak bağlantıyı sınayabilirsin.");
+        TextView status = text(relayStatus(true), 14, MUTED);
         fields.addView(status);
         Button open = new Button(this);
         open.setText("Ayar dosyasını aç");
@@ -461,10 +486,14 @@ public final class MainActivity extends Activity {
                 .setView(fields).setNegativeButton("Vazgeç", null)
                 .setNeutralButton("Devre dışı bırak", (d, w) -> {
                     state.edit().remove(InternetRelay.URL_KEY).remove(InternetRelay.ACCESS_KEY)
-                            .remove("relay-last-success").remove(InternetRelay.ERROR_KEY).apply();
+                            .remove(InternetRelay.LAST_SUCCESS_KEY).remove(InternetRelay.ERROR_KEY).apply();
                     MessageService.requestRelay();
                 })
-                .setPositiveButton("Bağlantıyı sına ve kaydet", null).create();
+                .setPositiveButton("Kaydet ve bağlan", null).create();
+        relaySettingsStatus = status;
+        dialog.setOnDismissListener(unused -> {
+            if (relaySettingsStatus == status) relaySettingsStatus = null;
+        });
         open.setOnClickListener(view -> {
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("text/plain");
@@ -485,44 +514,15 @@ public final class MainActivity extends Activity {
                         access.setError("Geçerli aile erişim anahtarını gir.");
                         return;
                     }
-                    Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-                    save.setEnabled(false);
-                    open.setEnabled(false);
-                    status.setText("Bağlantı sınanıyor…");
-                    testRelaySettings(origin, token, () -> {
-                        if (!dialog.isShowing()) return;
-                        saveRelaySettings(origin, token);
-                        dialog.dismiss();
-                        notice("Aktarıcı bağlı", "Bu telefon bağlandı. Diğer telefonda da aynı ayar dosyasını aç.");
-                    }, message -> {
-                        if (!dialog.isShowing()) return;
-                        status.setText(message);
-                        save.setEnabled(true);
-                        open.setEnabled(true);
-                    });
+                    saveRelaySettings(origin, token);
+                    updateRelayStatus();
                 }));
         dialog.show();
     }
 
-    private void testRelaySettings(String origin, String token, Runnable success,
-                                   java.util.function.Consumer<String> failed) {
-        new Thread(() -> {
-            try {
-                InternetRelay.probe(origin, token);
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    success.run();
-                });
-            } catch (IOException | GeneralSecurityException | JSONException failure) {
-                String reason = InternetRelay.explain(failure);
-                runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) failed.accept(reason); });
-            }
-        }, "CloseCells internet testi").start();
-    }
-
     private void saveRelaySettings(String origin, String token) {
         state.edit().putString(InternetRelay.URL_KEY, origin).putString(InternetRelay.ACCESS_KEY, token)
-                .putLong("relay-last-success", System.currentTimeMillis())
+                .remove(InternetRelay.LAST_SUCCESS_KEY)
                 .remove(InternetRelay.ERROR_KEY).apply();
         MessageService.requestRelay();
     }
@@ -554,12 +554,8 @@ public final class MainActivity extends Activity {
                 final String token = key;
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    testRelaySettings(server, token,
-                            () -> {
-                                saveRelaySettings(server, token);
-                                notice("Aktarıcı bağlı", "Ayarlar doğrulandı ve kaydedildi.");
-                            },
-                            message -> notice("Bağlantı kurulamadı", message));
+                    saveRelaySettings(server, token);
+                    editRelay();
                 });
             } catch (IOException | SecurityException unavailable) {
                 runOnUiThread(() -> {
@@ -940,7 +936,9 @@ public final class MainActivity extends Activity {
         ImageButton attachments = chatIcon(R.drawable.ic_attachment, "Ekler", FOREST, Color.TRANSPARENT,
                 this::showAttachments);
         row.addView(attachments, new LinearLayout.LayoutParams(dp(45), dp(48)));
-        TextView status = text("", 12, MUTED);
+        TextView status = text(relayStatus(false), 12, MUTED);
+        chatRelayStatus = status;
+        status.setOnClickListener(view -> editRelay());
         status.setPadding(dp(7), 0, dp(7), 0);
         ImageButton send = chatIcon(R.drawable.ic_send_chat, "Gönder", FOREST, MINT,
                 () -> sendChat(person, composer, status));
@@ -1101,9 +1099,7 @@ public final class MainActivity extends Activity {
             SharedPreferences.Editor editor = state.edit().putString(MessageService.OUTBOX + link.id, frame);
             save(ChatHistory.append(state, editor, person, message, true, link));
             composer.setText("");
-            status.setText(state.getString(InternetRelay.ACCESS_KEY, "").isEmpty()
-                    ? "Mobil veri için Ayarlar → İnternet aktarımı bölümünü aç."
-                    : state.getString(InternetRelay.ERROR_KEY, "Mesaj teslim edilene kadar yeniden denenir."));
+            status.setText(relayStatus(false));
             updateChat(person);
             MessageService.sendQueued();
         } catch (IOException error) {

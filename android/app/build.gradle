@@ -7,11 +7,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.closecells.app.relaysetuptest'
+        applicationId 'com.closecells.app.internettest'
         minSdk 26
         targetSdk 34
-        versionCode 13
-        versionName '0.13-test'
+        versionCode 14
+        versionName '0.14-test'
     }
 
     compileOptions {

@@ -1,5 +1,8 @@
 package com.closecells.app;
 
+import android.net.ConnectivityManager;
+import android.net.Network;
+
 import org.json.JSONObject;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -21,16 +24,11 @@ final class InternetRelay {
     static final String ACCESS_KEY = "relay-access";
     static final String DEFAULT_ORIGIN = "https://closecells-omer-mesaj-aktarimi.clayhoopoe4.chatgpt.site";
     static final String ERROR_KEY = "relay-last-error";
-
-    static JSONObject probe(String origin, String token)
-            throws IOException, GeneralSecurityException, JSONException {
-        JSONObject input = new JSONObject().put("time", System.currentTimeMillis())
-                .put("nonce", java.util.UUID.randomUUID().toString())
-                .put("outgoing", new JSONArray()).put("received", new JSONArray());
-        return exchange(origin, token, input);
-    }
+    static final String LAST_SUCCESS_KEY = "relay-last-success";
 
     static String explain(Exception failure) {
+        if (failure instanceof NetworkUnavailableException)
+            return "İnternet ağı bekleniyor. Wi-Fi veya mobil veri açılınca yeniden denenecek.";
         if (failure instanceof RelayHttpException) {
             int status = ((RelayHttpException) failure).status;
             if (status == 401 || status == 403)
@@ -45,6 +43,10 @@ final class InternetRelay {
             return "Servis adresi çözümlenemedi. Mobil veriyi kontrol et.";
         if (failure instanceof java.net.SocketTimeoutException)
             return "Bağlantı zaman aşımına uğradı. Mobil veriyi kontrol edip tekrar dene.";
+        if (failure instanceof SecurityException)
+            return "Ağ erişimi engellendi. Telefon ayarlarından CloseCells için mobil veriye izin ver.";
+        if (failure instanceof java.net.ConnectException || failure instanceof java.net.NoRouteToHostException)
+            return "Bu ağdan aktarım servisine ulaşılamadı. Bağlantı yeniden denenecek.";
         if (failure instanceof javax.net.ssl.SSLException)
             return "HTTPS güvenli bağlantısı kurulamadı. Telefonun tarih ve saatini kontrol et.";
         if (failure instanceof GeneralSecurityException)
@@ -58,6 +60,8 @@ final class InternetRelay {
         final int status;
         RelayHttpException(int status) { this.status = status; }
     }
+    private static final class NetworkUnavailableException extends IOException {}
+
     static final String ACK_PREFIX = "relay-ack.";
     private static final Base64.Encoder BASE64 = Base64.getUrlEncoder().withoutPadding();
 
@@ -71,21 +75,26 @@ final class InternetRelay {
         return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
     }
 
-    static JSONObject exchange(String origin, String token, JSONObject input)
+    static JSONObject exchange(ConnectivityManager connectivity, String origin, String token, JSONObject input)
             throws IOException, GeneralSecurityException, JSONException {
-        String payload = input.toString();
-        KeyPair identity = DeviceKeys.identity();
-        Signature signature = Signature.getInstance("SHA256withECDSA");
-        signature.initSign(identity.getPrivate());
-        signature.update(("CloseCells relay v1\n" + payload).getBytes(StandardCharsets.UTF_8));
-
+        Network network = connectivity == null ? null : connectivity.getActiveNetwork();
+        if (network == null) throw new NetworkUnavailableException();
         URL url = new URL(normalizedUrl(origin) + "/v1/sync");
-        HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
+        return exchange((HttpsURLConnection) network.openConnection(url), token, input, DeviceKeys.identity());
+    }
+
+    static JSONObject exchange(HttpsURLConnection connection, String token, JSONObject input, KeyPair identity)
+            throws IOException, GeneralSecurityException, JSONException {
         try {
+            String payload = input.toString();
+            Signature signature = Signature.getInstance("SHA256withECDSA");
+            signature.initSign(identity.getPrivate());
+            signature.update(("CloseCells relay v1\n" + payload).getBytes(StandardCharsets.UTF_8));
+
             connection.setRequestMethod("POST");
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(15_000);
-            connection.setReadTimeout(15_000);
+            connection.setConnectTimeout(8_000);
+            connection.setReadTimeout(10_000);
             connection.setDoOutput(true);
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             connection.setRequestProperty("Authorization", "Bearer " + token);

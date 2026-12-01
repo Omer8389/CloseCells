@@ -9,7 +9,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
@@ -110,6 +112,12 @@ public final class MessageService extends Service {
         ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(Network network) { networkChanged(); }
             @Override public void onLost(Network network) { networkChanged(); }
+            @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+                networkChanged();
+            }
+            @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+                networkChanged();
+            }
         };
         try {
             connectivity.registerDefaultNetworkCallback(callback);
@@ -275,8 +283,8 @@ public final class MessageService extends Service {
             relayWorker.execute(() -> {
                 JSONObject reply = null;
                 String failure = "";
-                try { reply = InternetRelay.exchange(origin, access, payload); }
-                catch (IOException | GeneralSecurityException | JSONException error) {
+                try { reply = InternetRelay.exchange(connectivity, origin, access, payload); }
+                catch (IOException | GeneralSecurityException | JSONException | SecurityException error) {
                     failure = InternetRelay.explain(error);
                 }
                 JSONObject result = reply;
@@ -311,7 +319,8 @@ public final class MessageService extends Service {
                 String key = InternetRelay.ACK_PREFIX + id;
                 if (saved != null && saved.equals(state.getString(key, ""))) confirmed.remove(key);
             }
-            confirmed.putLong("relay-last-success", System.currentTimeMillis()).remove(InternetRelay.ERROR_KEY).apply();
+            confirmed.putLong(InternetRelay.LAST_SUCCESS_KEY, System.currentTimeMillis())
+                    .remove(InternetRelay.ERROR_KEY).apply();
             JSONArray inbox = result.optJSONArray("inbox");
             for (int index = 0; inbox != null && index < inbox.length(); index++) {
                 JSONObject incoming = inbox.optJSONObject(index);
