@@ -12,42 +12,49 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
-import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 
 import org.json.JSONException;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.SocketException;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public final class MessageService extends Service {
-    private static final String STOP = "com.closecells.app.STOP_LOCAL_SERVICE";
+    private static final String STOP = "com.closecells.app.STOP_INTERNET_SERVICE";
     static final String OPEN_CHAT = "com.closecells.app.OPEN_CHAT";
     static final String PERSON = "person";
-    private static final String SERVICE_CHANNEL = "closecells-local-service";
+    private static final String SERVICE_CHANNEL = "closecells-internet-service";
     private static final String MESSAGE_CHANNEL = "closecells-new-messages";
     private static final int SERVICE_ID = 180;
     private static final int UNREAD_ID = 181;
     private static final String UNREAD = "unread.";
     private static final String LAST_UNREAD = "unread-time.";
     static final String OUTBOX = "outbox.";
-    static final String PEER = "peer.";
-    private static final String BATTERY = "com.closecells.app.BATTERY";
-    private static LocalTransport network;
     private static MessageService running;
-    private final Runnable retry = this::retryOutbox;
+    private final Runnable directPoll = this::attemptDirect;
+    private final Map<String, DirectDelivery> attempts = new HashMap<>();
+    private final Map<String, SignalFrame> signalQueue = new LinkedHashMap<>();
+    private PeerTransport peers;
+    private Network defaultNetwork;
+    private boolean directUnavailable;
     private final Runnable relayPoll = this::pollRelay;
     private final java.util.concurrent.ExecutorService relayWorker =
             java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -57,35 +64,24 @@ public final class MessageService extends Service {
     private ConnectivityManager connectivity;
     private ConnectivityManager.NetworkCallback networkCallback;
     private int relayOffset;
-    private final java.util.concurrent.ExecutorService outgoing =
-            java.util.concurrent.Executors.newSingleThreadExecutor();
     private static Observer observer;
 
     interface Observer {
-        void ready();
-        void control(String frame, InetSocketAddress source);
         void messageArrived(String person);
         boolean isChatVisible(String person);
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private WifiManager.MulticastLock multicast;
-    private WifiManager.WifiLock wifi;
     private PowerManager.WakeLock wake;
     private SharedPreferences state;
     private NotificationManager notifications;
 
     static void attach(Observer next) {
         observer = next;
-        if (network != null) next.ready();
     }
 
     static void detach(Observer previous) {
         if (observer == previous) observer = null;
-    }
-
-    static LocalTransport transport() {
-        return network;
     }
 
     @Override
@@ -95,7 +91,7 @@ public final class MessageService extends Service {
         state = getSharedPreferences("closecells", MODE_PRIVATE);
         notifications = getSystemService(NotificationManager.class);
         NotificationChannel connection = new NotificationChannel(
-                SERVICE_CHANNEL, "Yerel bağlantı", NotificationManager.IMPORTANCE_LOW);
+                SERVICE_CHANNEL, "İnternet bağlantısı", NotificationManager.IMPORTANCE_LOW);
         connection.setShowBadge(false);
         notifications.createNotificationChannel(connection);
         NotificationChannel messages = new NotificationChannel(
@@ -130,7 +126,12 @@ public final class MessageService extends Service {
     private void networkChanged() {
         main.post(() -> {
             if (running != this) return;
-            ensureLocalTransport();
+            Network active = connectivity.getActiveNetwork();
+            if (!java.util.Objects.equals(defaultNetwork, active)) {
+                defaultNetwork = active;
+                signalQueue.clear();
+                if (peers != null) peers.reset();
+            }
             sendQueued();
         });
     }
@@ -144,46 +145,8 @@ public final class MessageService extends Service {
         startForeground(SERVICE_ID, serviceNotification());
         refreshUnread(false);
         acquireWakeLock();
-        ensureLocalTransport();
         sendQueued();
         return START_STICKY;
-    }
-
-    private void ensureLocalTransport() {
-        if (network != null && !network.isClosed()) return;
-        if (network != null) network.close();
-        network = null;
-        try {
-            network = new LocalTransport((frame, source) -> main.post(() -> receive(frame, source)));
-        } catch (SocketException | SecurityException unavailable) {
-            // LAN failure must never prevent HTTPS relay polling.
-            return;
-        }
-        acquireWifiLocks();
-        if (observer != null) observer.ready();
-    }
-
-    private void acquireWifiLocks() {
-        WifiManager manager = getApplicationContext().getSystemService(WifiManager.class);
-        if (manager == null) return;
-        try {
-            if (multicast == null) {
-                multicast = manager.createMulticastLock("CloseCells:local");
-                multicast.setReferenceCounted(false);
-            }
-            if (!multicast.isHeld()) multicast.acquire();
-        } catch (RuntimeException unavailable) {
-            // Optional LAN optimization.
-        }
-        try {
-            if (wifi == null) {
-                wifi = manager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "CloseCells:local");
-                wifi.setReferenceCounted(false);
-            }
-            if (!wifi.isHeld()) wifi.acquire();
-        } catch (RuntimeException unavailable) {
-            // Optional LAN optimization.
-        }
     }
 
     private void acquireWakeLock() {
@@ -202,9 +165,13 @@ public final class MessageService extends Service {
 
     static void sendQueued() {
         if (running == null) return;
-        running.main.removeCallbacks(running.retry);
-        running.main.post(running.retry);
+        running.scheduleDirect();
         requestRelay();
+    }
+
+    private void scheduleDirect() {
+        main.removeCallbacks(directPoll);
+        main.post(directPoll);
     }
 
     static void requestRelay() {
@@ -220,7 +187,11 @@ public final class MessageService extends Service {
     private void pollRelay() {
         String origin = state.getString(InternetRelay.URL_KEY, "");
         String access = state.getString(InternetRelay.ACCESS_KEY, "");
-        if (origin.isEmpty() || access.isEmpty()) return;
+        if (origin.isEmpty() || access.isEmpty()) {
+            signalQueue.clear();
+            if (peers != null) peers.reset();
+            return;
+        }
         if (relayBusy) {
             relayRefreshRequested = true;
             return;
@@ -233,6 +204,7 @@ public final class MessageService extends Service {
             java.util.ArrayList<String> sentReceivedKeys = new java.util.ArrayList<>();
             java.util.HashMap<String, String> sentAcks = new java.util.HashMap<>();
             java.util.ArrayList<String> messages = new java.util.ArrayList<>();
+            Set<String> sentSignals = new HashSet<>();
             SharedPreferences.Editor expired = state.edit();
             for (java.util.Map.Entry<String, ?> entry : state.getAll().entrySet()) {
                 String key = entry.getKey();
@@ -258,6 +230,15 @@ public final class MessageService extends Service {
                     messages.add(packed);
                 }
             }
+            long elapsed = SystemClock.elapsedRealtime();
+            signalQueue.values().removeIf(signal -> signal.expires <= elapsed
+                    || !state.contains("contact." + signal.to));
+            for (Map.Entry<String, SignalFrame> entry : signalQueue.entrySet()) {
+                if (outgoing.length() >= 14) break;
+                SignalFrame signal = entry.getValue();
+                outgoing.put(relayPacket(signal.to, entry.getKey(), signal.frame));
+                sentSignals.add(entry.getKey());
+            }
             java.util.Collections.sort(messages);
             int checked = 0;
             while (checked < messages.size() && outgoing.length() < 20) {
@@ -266,7 +247,9 @@ public final class MessageService extends Service {
                 checked++;
                 try {
                     MessageLink link = MessageLink.read(frame, now);
-                    if (state.contains("contact." + link.recipient)) {
+                    DirectDelivery attempt = attempts.get(link.id);
+                    if (state.contains("contact." + link.recipient)
+                            && (directUnavailable || (attempt != null && attempt.usesRelay()))) {
                         outgoing.put(relayPacket(link.recipient, link.id, frame));
                     }
                 } catch (IOException | IllegalArgumentException ignored) { }
@@ -289,7 +272,7 @@ public final class MessageService extends Service {
                 }
                 JSONObject result = reply;
                 String status = failure;
-                main.post(() -> finishRelay(origin, access, result, status, sentReceivedKeys, sentAcks));
+                main.post(() -> finishRelay(origin, access, result, status, sentReceivedKeys, sentAcks, sentSignals));
             });
         } catch (JSONException failure) {
             main.postDelayed(relayPoll, 10_000);
@@ -297,7 +280,8 @@ public final class MessageService extends Service {
     }
 
     private void finishRelay(String origin, String access, JSONObject result, String failure,
-            java.util.ArrayList<String> sentReceived, java.util.HashMap<String, String> sentAcks) {
+            java.util.ArrayList<String> sentReceived, java.util.HashMap<String, String> sentAcks,
+            Set<String> sentSignals) {
         if (running != this) return;
         relayBusy = false;
         if (!origin.equals(state.getString(InternetRelay.URL_KEY, ""))
@@ -315,7 +299,10 @@ public final class MessageService extends Service {
                 JSONObject item = accepted.optJSONObject(index);
                 if (item == null) continue;
                 String id = item.optString("id");
-                String saved = sentAcks.get(item.optString("to") + ":" + id);
+                String to = item.optString("to");
+                SignalFrame signal = signalQueue.get(id);
+                if (sentSignals.contains(id) && signal != null && to.equals(signal.to)) signalQueue.remove(id);
+                String saved = sentAcks.get(to + ":" + id);
                 String key = InternetRelay.ACK_PREFIX + id;
                 if (saved != null && saved.equals(state.getString(key, ""))) confirmed.remove(key);
             }
@@ -329,7 +316,7 @@ public final class MessageService extends Service {
                 String id = incoming.optString("id");
                 String frame = incoming.optString("frame");
                 if (!from.matches("[A-Za-z0-9_-]{43}") || !id.matches("[0-9a-f-]{36}")) continue;
-                if (consume(frame, null, from, id)) {
+                if (consume(frame, from, id, false)) {
                     try {
                         relayReceived.put(from + ":" + id, new JSONObject().put("from", from).put("id", id));
                     } catch (JSONException ignored) { }
@@ -338,55 +325,111 @@ public final class MessageService extends Service {
         }
         main.removeCallbacks(relayPoll);
         if (relayRefreshRequested) main.post(relayPoll);
-        else main.postDelayed(relayPoll, result == null ? 12_000 : 6_000);
-    }
-
-    static void rememberPeer(SharedPreferences state, String person, InetSocketAddress address) {
-        if (address == null || address.getAddress() == null) return;
-        String ip = address.getAddress().getHostAddress();
-        if (!ip.equals(state.getString(PEER + person, ""))) state.edit().putString(PEER + person, ip).apply();
-    }
-
-    private void retryOutbox() {
-        ensureLocalTransport();
-        LocalTransport transport = network;
-        if (transport == null) {
-            main.postDelayed(retry, 7500);
-            return;
+        else if (result == null) main.postDelayed(relayPoll, 12_000);
+        else {
+            boolean negotiating = attempts.values().stream().anyMatch(attempt -> !attempt.usesRelay());
+            main.postDelayed(relayPoll, negotiating || !signalQueue.isEmpty() ? 1200 : 6_000);
         }
-        java.util.ArrayList<String[]> pending = new java.util.ArrayList<>();
-        long now = System.currentTimeMillis();
-        SharedPreferences.Editor expired = state.edit();
-        state.getAll().forEach((key, value) -> {
-            if (!key.startsWith(OUTBOX) || !(value instanceof String)) return;
-            try {
-                String packet = (String) value;
-                MessageLink link = MessageLink.read(packet, now);
-                if (!state.contains("contact." + link.recipient)) {
-                    expired.remove(key);
-                    return;
-                }
-                pending.add(new String[]{packet, state.getString(PEER + link.recipient, "")});
-            } catch (IOException | IllegalArgumentException error) {
-                expired.remove(key);
-            }
-        });
-        expired.apply();
-        if (pending.isEmpty()) return;
-        outgoing.execute(() -> {
-            for (String[] item : pending) {
-                if (!item[1].isEmpty()) {
-                    try { transport.sendToPeer(item[0], item[1]); }
-                    catch (IOException ignored) { /* Broadcast can rediscover the contact. */ }
-                }
-                try { transport.broadcast(item[0]); }
-                catch (IOException ignored) { /* Next retry can reconnect. */ }
-            }
-        });
-        main.postDelayed(retry, 7500);
     }
 
-    private boolean receiveAck(String frame, InetSocketAddress source, String remoteSender, String remoteId)
+    private PeerTransport transport() {
+        if (peers == null && !directUnavailable) {
+            try {
+                String self = PairingLink.fingerprint(DeviceKeys.identity().getPublic());
+                peers = new PeerTransport(this, main, self, new PeerTransport.Listener() {
+                    @Override public boolean signal(String peer, List<String> parts) {
+                        return queueSignal(peer, parts);
+                    }
+                    @Override public void received(String peer, String frame) {
+                        consume(frame, peer, null, true);
+                    }
+                    @Override public void changed() {
+                        if (running == MessageService.this) scheduleDirect();
+                    }
+                });
+            } catch (IOException | GeneralSecurityException | RuntimeException | LinkageError unavailable) {
+                directUnavailable = true;
+                requestRelay();
+            }
+        }
+        return peers;
+    }
+
+    private boolean queueSignal(String peer, List<String> parts) {
+        String encoded = state.getString("encryption." + peer, "");
+        if (encoded.isEmpty() || !state.contains("contact." + peer) || signalQueue.size() + parts.size() > 96) {
+            return false;
+        }
+        try {
+            PublicKey encryption = KeyFactory.getInstance("RSA")
+                    .generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(encoded)));
+            long now = System.currentTimeMillis();
+            long expiry = SystemClock.elapsedRealtime() + PeerSignal.LIFETIME;
+            Map<String, SignalFrame> frames = new LinkedHashMap<>();
+            for (String part : parts) {
+                String frame = MessageLink.createSignal(part, DeviceKeys.identity(), peer, encryption, now);
+                frames.put(MessageLink.read(frame, now).id, new SignalFrame(peer, frame, expiry));
+            }
+            signalQueue.putAll(frames);
+            requestRelay();
+            return true;
+        } catch (IOException | GeneralSecurityException | IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private void attemptDirect() {
+        if (state.getString(InternetRelay.URL_KEY, "").isEmpty()
+                || state.getString(InternetRelay.ACCESS_KEY, "").isEmpty()) return;
+        Map<String, ?> all = state.getAll();
+        attempts.keySet().removeIf(id -> !all.containsKey(OUTBOX + id));
+        long now = System.currentTimeMillis();
+        long elapsed = SystemClock.elapsedRealtime();
+        SharedPreferences.Editor expired = state.edit();
+        boolean waiting = false;
+        boolean fallback = false;
+        for (Map.Entry<String, ?> item : all.entrySet()) {
+            if (!item.getKey().startsWith(OUTBOX) || !(item.getValue() instanceof String)) continue;
+            String frame = (String) item.getValue();
+            try {
+                MessageLink message = MessageLink.read(frame, now);
+                if (message.signal || !state.contains("contact." + message.recipient)) {
+                    expired.remove(item.getKey());
+                    attempts.remove(message.id);
+                    continue;
+                }
+                PeerTransport direct = transport();
+                if (direct == null) break;
+                DirectDelivery attempt = attempts.computeIfAbsent(message.id, id -> new DirectDelivery(elapsed));
+                if (attempt.usesRelay()) continue;
+                if (attempt.update(elapsed, () -> direct.sendOrConnect(message.recipient, frame, true))) {
+                    fallback = true;
+                } else {
+                    waiting = true;
+                }
+            } catch (IOException | IllegalArgumentException invalid) {
+                expired.remove(item.getKey());
+                attempts.remove(item.getKey().substring(OUTBOX.length()));
+            }
+        }
+        expired.apply();
+        if (fallback) requestRelay();
+        if (waiting) main.postDelayed(directPoll, 600);
+    }
+
+    private static final class SignalFrame {
+        final String to;
+        final String frame;
+        final long expires;
+
+        SignalFrame(String to, String frame, long expires) {
+            this.to = to;
+            this.frame = frame;
+            this.expires = expires;
+        }
+    }
+
+    private boolean receiveAck(String frame, String remoteSender, String remoteId, boolean direct)
             throws IOException, GeneralSecurityException, JSONException {
         String[] fields = frame.split(":", 3);
         if (fields.length != 3 || fields[1].length() != 36
@@ -400,8 +443,9 @@ public final class MessageService extends Service {
         if (signing.isEmpty()) return true;
         PublicKey recipient = signingKey(signing);
         if (!DeliveryReceipt.verifies(frame, link, recipient)) return true;
-        if (!ChatHistory.markDelivered(state, state.edit().remove(key), link.recipient, link.id).commit()) return false;
-        rememberPeer(state, link.recipient, source);
+        if (!ChatHistory.markDelivered(state, state.edit().remove(key), link.recipient, link.id,
+                direct ? "P2P" : "HTTPS").commit()) return false;
+        attempts.remove(link.id);
         if (observer != null) observer.messageArrived(link.recipient);
         return true;
     }
@@ -411,29 +455,28 @@ public final class MessageService extends Service {
         return KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(key));
     }
 
-    private void receive(String frame, InetSocketAddress source) {
-        consume(frame, source, null, null);
-    }
-
-    private boolean consume(String frame, InetSocketAddress source, String remoteSender, String remoteId) {
+    private boolean consume(String frame, String remoteSender, String remoteId, boolean direct) {
         try {
-            if (frame.startsWith(DeliveryReceipt.PREFIX)) return receiveAck(frame, source, remoteSender, remoteId);
-            if (!frame.startsWith(MessageLink.PREFIX)) {
-                if (source != null && observer != null) observer.control(frame, source);
-                return true;
-            }
+            if (frame.startsWith(DeliveryReceipt.PREFIX)) return receiveAck(frame, remoteSender, remoteId, direct);
+            if (!frame.startsWith(MessageLink.PREFIX)) return true;
             long now = System.currentTimeMillis();
             MessageLink link = MessageLink.read(frame, now);
-            if (remoteSender != null && (!remoteSender.equals(link.sender) || !link.id.equals(remoteId))) return true;
+            if (!remoteSender.equals(link.sender) || (remoteId != null && !link.id.equals(remoteId))) return true;
             if (!link.recipient.equals(PairingLink.fingerprint(DeviceKeys.identity().getPublic()))) return true;
             String person = state.getString("contact." + link.sender, "");
             String signing = state.getString("signing." + link.sender, "");
             if (person.isEmpty() || signing.isEmpty()) return true;
             String text = link.open(signingKey(signing), DeviceKeys.messageKeys().getPrivate());
-            rememberPeer(state, link.sender, source);
+            if (link.signal) {
+                if (!direct) {
+                    PeerTransport peer = transport();
+                    if (peer != null) peer.receiveSignal(link.sender, text);
+                }
+                return true;
+            }
             String ack = DeliveryReceipt.create(link, DeviceKeys.identity().getPrivate());
             SharedPreferences.Editor editor = state.edit();
-            if (source == null) editor.putString(InternetRelay.ACK_PREFIX + link.id,
+            if (!direct) editor.putString(InternetRelay.ACK_PREFIX + link.id,
                     link.sender + "\n" + link.createdAt + "\n" + ack);
             String seenKey = "seen." + link.id;
             boolean fresh = !state.contains(seenKey);
@@ -451,15 +494,13 @@ public final class MessageService extends Service {
                 ChatHistory.append(state, editor, link.sender, text, false, link);
             }
             if (!editor.commit()) return false;
+            if (direct && (peers == null || !peers.sendExisting(link.sender, ack))) {
+                state.edit().putString(InternetRelay.ACK_PREFIX + link.id,
+                        link.sender + "\n" + link.createdAt + "\n" + ack).apply();
+                requestRelay();
+            }
             if (fresh && observer != null) observer.messageArrived(link.sender);
             if (fresh && !visible) refreshUnread(true);
-            LocalTransport transport = network;
-            if (source != null && transport != null) {
-                outgoing.execute(() -> {
-                    try { transport.send(ack, source); }
-                    catch (IOException ignored) { /* Retry uses the same message ID. */ }
-                });
-            }
             return true;
         } catch (IOException | GeneralSecurityException | IllegalArgumentException invalid) {
             return true;
@@ -551,12 +592,8 @@ public final class MessageService extends Service {
             networkCallback = null;
         }
         main.removeCallbacksAndMessages(null);
-        outgoing.shutdownNow();
         relayWorker.shutdownNow();
-        if (network != null) network.close();
-        network = null;
-        if (multicast != null && multicast.isHeld()) multicast.release();
-        if (wifi != null && wifi.isHeld()) wifi.release();
+        if (peers != null) peers.close();
         if (wake != null && wake.isHeld()) wake.release();
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();

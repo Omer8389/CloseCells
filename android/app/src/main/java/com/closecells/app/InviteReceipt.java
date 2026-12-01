@@ -8,7 +8,6 @@ import java.security.Signature;
 import java.util.Base64;
 
 final class InviteReceipt {
-    static final String ACCEPT = "CC7-ACCEPT:";
     static final String ACK = "CC7-INVITE-ACK:";
 
     private static byte[] body(PairingLink response) {

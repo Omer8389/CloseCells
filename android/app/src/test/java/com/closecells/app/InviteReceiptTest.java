@@ -24,7 +24,6 @@ public final class InviteReceiptTest {
         String acceptance = PairingLink.respond(invite, "Ayşe", receiver, messages.getPublic());
         PairingLink response = PairingLink.read(acceptance, NOW);
         assertTrue(response.answers(invite));
-        assertTrue((InviteReceipt.ACCEPT + acceptance).length() <= 1200);
         String receipt = InviteReceipt.create(response, inviter.getPrivate());
         assertTrue(InviteReceipt.verifies(receipt, response, invite.signingKey));
         assertFalse(InviteReceipt.verifies(receipt, response, other.getPublic()));

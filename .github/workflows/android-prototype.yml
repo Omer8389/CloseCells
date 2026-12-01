@@ -2,9 +2,9 @@ name: CloseCells Android prototipi
 
 on:
   push:
-    branches: [dev/0.15-remote-pairing]
+    branches: [dev/0.16-internet-p2p]
   pull_request:
-    branches: [dev/android-invite]
+    branches: [dev/0.15-remote-pairing]
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
         run: gradle --no-daemon testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: CloseCells-Android-0.15-test
+          name: CloseCells-Android-0.16-test
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
