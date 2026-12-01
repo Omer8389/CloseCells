@@ -19,15 +19,46 @@ final class ChatHistory {
     }
 
     static SharedPreferences.Editor append(SharedPreferences state, SharedPreferences.Editor editor, String person,
-                                                String message, boolean outgoing) throws JSONException {
+                                                String message, boolean outgoing, MessageLink link) throws JSONException {
         JSONArray existing = read(state, person);
         JSONArray limited = new JSONArray();
         for (int i = Math.max(0, existing.length() - 49); i < existing.length(); i++) {
             limited.put(existing.get(i));
         }
-        limited.put(new JSONObject().put("text", message).put("outgoing", outgoing));
+        limited.put(new JSONObject().put("text", message).put("outgoing", outgoing)
+                .put("id", link.id).put("time", link.createdAt).put("delivered", !outgoing));
         return editor.putString(PREFIX + person, limited.toString());
     }
 
+    static SharedPreferences.Editor markDelivered(SharedPreferences state, SharedPreferences.Editor editor,
+                                                   String person, String id) throws JSONException {
+        JSONArray rows = read(state, person);
+        for (int index = 0; index < rows.length(); index++) {
+            JSONObject row = rows.optJSONObject(index);
+            if (row != null && id.equals(row.optString("id"))) {
+                row.put("delivered", true);
+                return editor.putString(PREFIX + person, rows.toString());
+            }
+        }
+        return editor;
+    }
 
+    static boolean remove(SharedPreferences state, String person, JSONObject selected, int originalIndex) {
+        JSONArray existing = read(state, person);
+        JSONArray kept = new JSONArray();
+        String id = selected.optString("id");
+        boolean found = false;
+        for (int index = 0; index < existing.length(); index++) {
+            JSONObject row = existing.optJSONObject(index);
+            if (row == null) continue;
+            boolean match = !id.isEmpty() ? id.equals(row.optString("id"))
+                    : index == originalIndex && selected.toString().equals(row.toString());
+            if (match) found = true;
+            else kept.put(row);
+        }
+        if (!found) return true;
+        SharedPreferences.Editor editor = state.edit().putString(PREFIX + person, kept.toString());
+        if (selected.optBoolean("outgoing") && !id.isEmpty()) editor.remove(MessageService.OUTBOX + id);
+        return editor.commit();
+    }
 }

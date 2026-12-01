@@ -79,6 +79,10 @@ final class LocalTransport implements AutoCloseable {
         if (!sent && failure != null) throw failure;
     }
 
+    void sendToPeer(String frame, String host) throws IOException {
+        send(frame, new InetSocketAddress(InetAddress.getByName(host), PORT));
+    }
+
     void send(String frame, InetSocketAddress address) throws IOException {
         byte[] bytes = frame.getBytes(StandardCharsets.US_ASCII);
         if (bytes.length > MAX_FRAME) throw new IOException("Mesaj çok uzun.");

@@ -55,28 +55,13 @@ public final class MainActivity extends Activity {
     private static final String ENCRYPTION = "encryption.";
 
     private static final int OPEN_INVITATION = 41;
-    private static final int ATTEMPTS = 5;
     private static final String ACCEPT_OUT = "accept.out.";
     private static final String ACCEPTED = "accept.confirmed.";
     private final Runnable sendAcceptances = this::transmitAcceptances;
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final java.util.Map<String, Outgoing> drafts = new java.util.HashMap<>();
     private AlertDialog activeChat;
     private String activePerson;
-    private TextView activeTranscript;
-
-    private static final class Outgoing {
-        final String text;
-        final String frame;
-        final MessageLink link;
-        boolean delivered;
-
-        Outgoing(String text, String frame, MessageLink link) {
-            this.text = text;
-            this.frame = frame;
-            this.link = link;
-        }
-    }
+    private LinearLayout activeTranscript;
 
     private final Locale turkish = new Locale("tr", "TR");
     private SharedPreferences state;
@@ -573,6 +558,7 @@ public final class MainActivity extends Activity {
             }
         });
         save(editor);
+        MessageService.rememberPeer(state, response.fingerprint, source);
         acknowledgeInvitation(response, source);
         revealPairedContact(response.fingerprint);
         notifyShort(response.name + " daveti kabul etti.");
@@ -591,7 +577,7 @@ public final class MainActivity extends Activity {
         }, "CloseCells davet onayı").start();
     }
 
-    private void receiveInvitationAck(String frame) throws GeneralSecurityException, IOException {
+    private void receiveInvitationAck(String frame, InetSocketAddress source) throws GeneralSecurityException, IOException {
         String[] fields = frame.split(":", 3);
         if (fields.length != 3 || fields[1].length() != 36) return;
         String key = ACCEPT_OUT + fields[1];
@@ -603,6 +589,7 @@ public final class MainActivity extends Activity {
         PairingLink response = PairingLink.read(stored.substring(separator + 1), now);
         if (!response.answers(invite) || !InviteReceipt.verifies(frame, response, invite.signingKey)) return;
         save(saveContact(state.edit(), invite).remove(key));
+        MessageService.rememberPeer(state, invite.fingerprint, source);
         revealPairedContact(invite.fingerprint);
         notifyShort(invite.name + " eklendi. Mesaj yazabilirsin.");
     }
@@ -637,7 +624,7 @@ public final class MainActivity extends Activity {
                     try {
                         save(state.edit().remove(CONTACT_PREFIX + person).remove(SIGNING + person)
                                 .remove(ENCRYPTION + person).remove(ChatHistory.PREFIX + person));
-                        drafts.remove(person);
+                        state.edit().remove(MessageService.PEER + person).apply();
                         renderContacts();
                     } catch (IOException error) {
                         notice("Kişi silinemedi", "Telefonun depolama alanını kontrol et.");
@@ -645,19 +632,56 @@ public final class MainActivity extends Activity {
                 }).show();
     }
 
-    private void redrawTranscript(String person, TextView transcript) {
-        StringBuilder lines = new StringBuilder();
+    private void redrawTranscript(String person, LinearLayout transcript) {
+        transcript.removeAllViews();
         JSONArray messages = ChatHistory.read(state, person);
+        java.text.DateFormat formatter = new java.text.SimpleDateFormat("d MMM yyyy · HH:mm", turkish);
+        if (messages.length() == 0) {
+            transcript.addView(text("Henüz mesaj yok.", 15, MUTED));
+        }
         for (int i = 0; i < messages.length(); i++) {
             JSONObject item = messages.optJSONObject(i);
             if (item == null) continue;
-            if (lines.length() != 0) lines.append("\n\n");
-            lines.append(item.optBoolean("outgoing") ? "Sen: " : contactName(person) + ": ")
-                    .append(item.optString("text"));
+            boolean outgoing = item.optBoolean("outgoing");
+            LinearLayout bubble = new LinearLayout(this);
+            bubble.setOrientation(LinearLayout.VERTICAL);
+            bubble.setPadding(dp(11), dp(7), dp(11), dp(7));
+            bubble.setBackground(ripple(outgoing ? MINT : Color.rgb(227, 237, 249), 14));
+            TextView body = text(item.optString("text"), 16, TEXT);
+            body.setMaxWidth(Math.min(dp(225), getResources().getDisplayMetrics().widthPixels / 2));
+            bubble.addView(body);
+            long time = item.optLong("time");
+            String detail = time > 0 ? formatter.format(new java.util.Date(time)) : "";
+            if (outgoing && time > 0) {
+                String id = item.optString("id");
+                String delivery = item.optBoolean("delivered") ? "Teslim edildi"
+                        : state.contains(MessageService.OUTBOX + id) ? "Bekliyor" : "Teslim edilmedi";
+                detail += " · " + delivery;
+            }
+            if (!detail.isEmpty()) bubble.addView(text(detail, 11, MUTED));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+            params.gravity = outgoing ? Gravity.END : Gravity.START;
+            params.bottomMargin = dp(7);
+            transcript.addView(bubble, params);
+            int index = i;
+            bubble.setFocusable(true);
+            bubble.setOnLongClickListener(view -> {
+                confirmDeleteMessage(person, item, index);
+                return true;
+            });
         }
-        transcript.setText(lines.length() == 0 ? "Henüz mesaj yok." : lines.toString());
         ScrollView scroll = (ScrollView) transcript.getParent();
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        scroll.post(() -> scroll.scrollTo(0, transcript.getHeight()));
+    }
+
+    private void confirmDeleteMessage(String person, JSONObject item, int index) {
+        new AlertDialog.Builder(this).setTitle("Mesajı sil")
+                .setMessage("Mesaj bu telefondaki sohbetten silinecek.")
+                .setNegativeButton("Vazgeç", null)
+                .setPositiveButton("Sil", (dialog, which) -> {
+                    if (ChatHistory.remove(state, person, item, index)) updateChat(person);
+                    else notice("Mesaj silinemedi", "Telefonun depolama alanını kontrol et.");
+                }).show();
     }
 
     private void showChat(String person) {
@@ -666,10 +690,10 @@ public final class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         ScrollView scroll = new ScrollView(this);
-        TextView transcript = text("", 15, TEXT);
-        transcript.setTextIsSelectable(true);
-        scroll.addView(transcript);
-        box.addView(scroll, new LinearLayout.LayoutParams(-1, dp(165)));
+        LinearLayout transcript = new LinearLayout(this);
+        transcript.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(transcript, new ScrollView.LayoutParams(-1, -2));
+        box.addView(scroll, new LinearLayout.LayoutParams(-1, dp(205)));
         redrawTranscript(person, transcript);
         EditText composer = new EditText(this);
         composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT
@@ -697,7 +721,7 @@ public final class MainActivity extends Activity {
         });
         dialog.setOnShowListener(unused -> {
             Button send = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            send.setOnClickListener(view -> sendChat(person, composer, status, send));
+            send.setOnClickListener(view -> sendChat(person, composer, status));
         });
         dialog.show();
     }
@@ -728,57 +752,32 @@ public final class MainActivity extends Activity {
         header.addView(button, new LinearLayout.LayoutParams(dp(45), dp(48)));
     }
 
-    private void sendChat(String person, EditText composer, TextView status, Button button) {
-        if (MessageService.transport() == null) {
-            status.setText("Wi-Fi bağlantısı açılamadı. Uygulamayı yeniden aç.");
-            return;
-        }
+    private void sendChat(String person, EditText composer, TextView status) {
         if (!state.contains(ENCRYPTION + person)) {
             status.setText("Bu kişiyle yeni bir davet paylaş.");
             return;
         }
+        if (state.getAll().keySet().stream().filter(key -> key.startsWith(MessageService.OUTBOX)).count() >= 50) {
+            status.setText("Gönderim kuyruğu dolu. Önce bekleyen mesajların iletilmesini bekle.");
+            return;
+        }
         String message = composer.getText().toString().trim();
         try {
-            Outgoing pending = drafts.get(person);
             long now = System.currentTimeMillis();
-            if (pending == null || !pending.text.equals(message) || pending.link.createdAt <= now - MessageLink.LIFETIME) {
-                String frame = MessageLink.create(message, DeviceKeys.identity(), person,
-                        contactKey(ENCRYPTION, person, "RSA"), now);
-                pending = new Outgoing(message, frame, MessageLink.read(frame, now));
-                drafts.put(person, pending);
-            }
-            button.setEnabled(false);
-            status.setText("Gönderiliyor…");
-            transmit(person, pending, composer, status, button, 0);
+            String frame = MessageLink.create(message, DeviceKeys.identity(), person,
+                    contactKey(ENCRYPTION, person, "RSA"), now);
+            MessageLink link = MessageLink.read(frame, now);
+            SharedPreferences.Editor editor = state.edit().putString(MessageService.OUTBOX + link.id, frame);
+            save(ChatHistory.append(state, editor, person, message, true, link));
+            composer.setText("");
+            status.setText("Mesaj teslim edilene kadar otomatik yeniden denenir.");
+            updateChat(person);
+            MessageService.sendQueued();
         } catch (IOException error) {
             composer.setError(error.getMessage());
-        } catch (GeneralSecurityException | IllegalArgumentException error) {
+        } catch (GeneralSecurityException | JSONException | IllegalArgumentException error) {
             status.setText("Mesaj hazırlanamadı. Gerekirse yeniden davet et.");
         }
-    }
-
-    private void transmit(String person, Outgoing pending, EditText composer, TextView status,
-                          Button button, int attempt) {
-        if (pending.delivered) {
-            if (composer.getText().toString().trim().equals(pending.text)) composer.setText("");
-            status.setText("Teslim edildi.");
-            button.setEnabled(true);
-            return;
-        }
-        LocalTransport network = MessageService.transport();
-        if (attempt >= ATTEMPTS || network == null || drafts.get(person) != pending) {
-            status.setText("Teslim onayı gelmedi. İki telefonun Wi-Fi bağlantısını kontrol et ve yeniden gönder.");
-            button.setEnabled(true);
-            return;
-        }
-        new Thread(() -> {
-            try {
-                network.broadcast(pending.frame);
-            } catch (IOException ignored) {
-                // A brief interruption can recover on the next attempt.
-            }
-        }, "CloseCells mesaj").start();
-        handler.postDelayed(() -> transmit(person, pending, composer, status, button, attempt + 1), 850);
     }
 
     private void receiveFrame(String frame, InetSocketAddress source) {
@@ -789,28 +788,11 @@ public final class MainActivity extends Activity {
                 return;
             }
             if (frame.startsWith(InviteReceipt.ACK)) {
-                receiveInvitationAck(frame);
+                receiveInvitationAck(frame, source);
                 return;
             }
-            if (frame.startsWith(DeliveryReceipt.PREFIX)) {
-                receiveReceipt(frame);
-                return;
-            }
-        } catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException ignored) {
+        } catch (IOException | GeneralSecurityException | IllegalArgumentException ignored) {
             // Only authenticated acknowledgments update local state.
-        }
-    }
-
-    private void receiveReceipt(String frame) throws GeneralSecurityException, IOException, JSONException {
-        for (java.util.Map.Entry<String, Outgoing> item : drafts.entrySet()) {
-            String person = item.getKey();
-            Outgoing pending = item.getValue();
-            if (!DeliveryReceipt.verifies(frame, pending.link, contactKey(SIGNING, person, "EC"))) continue;
-            save(ChatHistory.append(state, state.edit(), person, pending.text, true));
-            pending.delivered = true;
-            drafts.remove(person);
-            updateChat(person);
-            return;
         }
     }
 

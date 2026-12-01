@@ -1,10 +1,10 @@
-# CloseCells 0.08 Android test sürümü
+# CloseCells 0.09 Android test sürümü
 
-İki telefona 0.08 kurun. 0.08 ayrı uygulama olarak kurulur ve yeniden eşleştirme gerekir.
+0.09, önceki test uygulamalarının yanına kurulur. Her iki telefonda da 0.09'u açıp aynı Wi-Fi ağında yeniden eşleştirin. Bildirim iznini verin.
 
-1. İki telefonu aynı Wi-Fi ağına bağlayıp CloseCells’i açın. Android bildirim izni sorarsa izin verin.
-2. A telefonundan WhatsApp ile davet gönderin. B’de davet dosyasına dokunun. Açma seçeneklerinde CloseCells 0.08 varsa onu seçin. Gönderenin adı göründüğünde **Kabul et** düğmesine dokunun.
-3. B’nin ekranını kilitleyin. A’dan emoji içeren bir mesaj gönderin. A’da **Teslim edildi**, B’de kilit ekranı bildirim ayarları izin veriyorsa CloseCells bildirimi görünmelidir. Bildirime dokununca sohbet açılmalıdır. Aynı denemeyi ters yönde yapın.
-4. Kişiye dokunun ve sohbet başlığının sağında **Sesli arama** ile **Görüntülü arama** düğmelerini doğrulayın. Bu pakette aramaların kendisi etkin değildir.
+1. B'nin ekranını kilitleyin. A'dan **Merhaba 👋** gönderin. A'da **Bekliyor** durumunun **Teslim edildi** olarak değişmesini ve B'de bildirimi kontrol edin. Testi ekran bir süre kapalı kaldıktan sonra tekrarlayın.
+2. B'yi geçici olarak Wi-Fi'dan ayırın. A'dan mesaj yazın. B yeniden aynı ağa bağlandığında mesaj bir kez görünmeli ve A'da teslim durumu güncellenmelidir.
+3. Gelen ve giden mesajların ayrı renklerde olduğunu ve her birinde tarih/saat göründüğünü kontrol edin.
+4. Bir gelen ve bir giden mesajı uzun basıp **Sil** ile kaldırın. Silme yalnızca kullanılan telefondaki sohbeti etkiler. Henüz gönderim kuyruğundaki mesaj silinirse yeni gönderim denemeleri durur.
 
-Yerel bağlantı servisi etkin olduğunda Android devam eden bir bildirim gösterir. Bildirimdeki **Durdur** seçeneği yerel dinlemeyi durdurur. Derin uyku, üretici pil kısıtlamaları ve yerel ağın ayarları arka plan teslimini etkileyebilir. WhatsApp dosyayı Android’e açma isteği olarak aktarmazsa CloseCells içinden **Davet dosyasını aç** yolunu kullanın.
+Gönderim kuyruğu cihazda saklanır. Yerel bağlantı servisi etkin kaldığı sürece aynı ağdaki alıcılara yeniden gönderim denenir. Teslim işareti alıcının imzalı onayından sonra görünür. Android derin uyku ve üreticinin arka plan kısıtlamaları ağ erişimini durdurabilir. Gerekirse CloseCells'in bağlantı bildirimindeki **Pil ayarları** kısayolundan ayarları kontrol edin.

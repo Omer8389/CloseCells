@@ -7,11 +7,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.closecells.app.backgroundtest'
+        applicationId 'com.closecells.app.deliverytest'
         minSdk 26
         targetSdk 34
-        versionCode 8
-        versionName '0.08-test'
+        versionCode 9
+        versionName '0.09-test'
     }
 
     compileOptions {

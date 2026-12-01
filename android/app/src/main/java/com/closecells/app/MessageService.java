@@ -33,7 +33,14 @@ public final class MessageService extends Service {
     private static final String SERVICE_CHANNEL = "closecells-local-service";
     private static final String MESSAGE_CHANNEL = "closecells-new-messages";
     private static final int SERVICE_ID = 180;
+    static final String OUTBOX = "outbox.";
+    static final String PEER = "peer.";
+    private static final String BATTERY = "com.closecells.app.BATTERY";
     private static LocalTransport network;
+    private static MessageService running;
+    private final Runnable retry = this::retryOutbox;
+    private final java.util.concurrent.ExecutorService outgoing =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
     private static Observer observer;
 
     interface Observer {
@@ -65,6 +72,7 @@ public final class MessageService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        running = this;
         state = getSharedPreferences("closecells", MODE_PRIVATE);
         notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(
@@ -87,6 +95,7 @@ public final class MessageService extends Service {
                 network = new LocalTransport((frame, source) -> main.post(() -> receive(frame, source)));
                 acquireLocks();
                 if (observer != null) observer.ready();
+                sendQueued();
             } catch (SocketException error) {
                 stopSelf();
                 return START_NOT_STICKY;
@@ -111,9 +120,84 @@ public final class MessageService extends Service {
         wake.acquire();
     }
 
+    static void sendQueued() {
+        if (running == null) return;
+        running.main.removeCallbacks(running.retry);
+        running.main.post(running.retry);
+    }
+
+    static void rememberPeer(SharedPreferences state, String person, InetSocketAddress address) {
+        if (address.getAddress() == null) return;
+        String ip = address.getAddress().getHostAddress();
+        if (!ip.equals(state.getString(PEER + person, ""))) state.edit().putString(PEER + person, ip).apply();
+    }
+
+    private void retryOutbox() {
+        LocalTransport transport = network;
+        if (transport == null) return;
+        java.util.ArrayList<String[]> pending = new java.util.ArrayList<>();
+        long now = System.currentTimeMillis();
+        SharedPreferences.Editor expired = state.edit();
+        state.getAll().forEach((key, value) -> {
+            if (!key.startsWith(OUTBOX) || !(value instanceof String)) return;
+            try {
+                String packet = (String) value;
+                MessageLink link = MessageLink.read(packet, now);
+                if (!state.contains("contact." + link.recipient)) {
+                    expired.remove(key);
+                    return;
+                }
+                pending.add(new String[]{packet, state.getString(PEER + link.recipient, "")});
+            } catch (IOException | IllegalArgumentException error) {
+                expired.remove(key);
+            }
+        });
+        expired.apply();
+        if (pending.isEmpty()) return;
+        outgoing.execute(() -> {
+            for (String[] item : pending) {
+                if (!item[1].isEmpty()) {
+                    try { transport.sendToPeer(item[0], item[1]); }
+                    catch (IOException ignored) { /* Broadcast can rediscover the contact. */ }
+                }
+                try { transport.broadcast(item[0]); }
+                catch (IOException ignored) { /* Next retry can reconnect. */ }
+            }
+        });
+        main.postDelayed(retry, 7500);
+    }
+
+    private void receiveAck(String frame, InetSocketAddress source)
+            throws IOException, GeneralSecurityException, JSONException {
+        String[] fields = frame.split(":", 3);
+        if (fields.length != 3 || fields[1].length() != 36) return;
+        String key = OUTBOX + fields[1];
+        String packet = state.getString(key, "");
+        if (packet.isEmpty()) return;
+        MessageLink link = MessageLink.read(packet, System.currentTimeMillis());
+        String signing = state.getString("signing." + link.recipient, "");
+        if (signing.isEmpty()) return;
+        PublicKey recipient = signingKey(signing);
+        if (!DeliveryReceipt.verifies(frame, link, recipient)) return;
+        if (ChatHistory.markDelivered(state, state.edit().remove(key), link.recipient, link.id).commit()) {
+            rememberPeer(state, link.recipient, source);
+            if (observer != null) observer.messageArrived(link.recipient);
+        }
+    }
+
+    private static PublicKey signingKey(String encoded) throws GeneralSecurityException {
+        byte[] key = Base64.getDecoder().decode(encoded);
+        return KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(key));
+    }
+
     private void receive(String frame, InetSocketAddress source) {
         LocalTransport transport = network;
         if (transport == null) return;
+        if (frame.startsWith(DeliveryReceipt.PREFIX)) {
+            try { receiveAck(frame, source); }
+            catch (IOException | GeneralSecurityException | JSONException | IllegalArgumentException ignored) { }
+            return;
+        }
         if (!frame.startsWith(MessageLink.PREFIX)) {
             if (observer != null) observer.control(frame, source);
             return;
@@ -125,9 +209,8 @@ public final class MessageService extends Service {
             String person = state.getString("contact." + link.sender, "");
             String signing = state.getString("signing." + link.sender, "");
             if (person.isEmpty() || signing.isEmpty()) return;
-            byte[] key = Base64.getDecoder().decode(signing);
-            PublicKey sender = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(key));
-            String text = link.open(sender, DeviceKeys.messageKeys().getPrivate());
+            String text = link.open(signingKey(signing), DeviceKeys.messageKeys().getPrivate());
+            rememberPeer(state, link.sender, source);
             String seenKey = "seen." + link.id;
             if (!state.contains(seenKey)) {
                 SharedPreferences.Editor editor = state.edit().putLong(seenKey, link.createdAt);
@@ -136,7 +219,7 @@ public final class MessageService extends Service {
                         editor.remove(name);
                     }
                 });
-                if (!ChatHistory.append(state, editor, link.sender, text, false).commit()) return;
+                if (!ChatHistory.append(state, editor, link.sender, text, false, link).commit()) return;
                 boolean visible = observer != null && observer.messageArrived(link.sender);
                 if (!visible) notifyMessage(link.sender, person);
             }
@@ -153,11 +236,14 @@ public final class MessageService extends Service {
     private Notification serviceNotification() {
         PendingIntent stop = PendingIntent.getService(this, 0, new Intent(this, MessageService.class)
                 .setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent battery = PendingIntent.getActivity(this, 2, new Intent(
+                android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, SERVICE_CHANNEL)
                 .setSmallIcon(R.drawable.ic_message_notification)
                 .setContentTitle("CloseCells bağlı")
                 .setContentText("Yerel ağ mesajlarını dinliyor.")
                 .setContentIntent(openChat(null)).setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "Pil ayarları", battery).build())
                 .addAction(new Notification.Action.Builder(null, "Durdur", stop).build())
                 .build();
     }
@@ -188,6 +274,8 @@ public final class MessageService extends Service {
     @Override
     public void onDestroy() {
         main.removeCallbacksAndMessages(null);
+        running = null;
+        outgoing.shutdownNow();
         if (network != null) network.close();
         network = null;
         if (multicast != null && multicast.isHeld()) multicast.release();
