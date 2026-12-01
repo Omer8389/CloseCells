@@ -1,5 +1,7 @@
 # CloseCells
 
+**İlk doğrulanmış kararlı sürüm 0.17.** [Sabit kaynak](https://github.com/Omer8389/CloseCells/tree/stable/0.17) · [Sürüm kaydı](https://github.com/Omer8389/CloseCells/blob/develop/docs/REFERENCE-0.17.md) · [Güncel geliştirme tabanı](https://github.com/Omer8389/CloseCells/tree/develop)
+
 Sürüm: 0.01 — proje temeli (1 Aralık 2026)
 
 CloseCells, önce aile içinde kullanılacak, daha sonra büyümeye açık, kullanıcı kontrolünde güvenli iletişim ve sosyal paylaşım platformudur.
@@ -13,7 +15,7 @@ CloseCells, önce aile içinde kullanılacak, daha sonra büyümeye açık, kull
 
 ## Geliştirme ilkeleri
 - Kaynak kod bu özel GitHub deposunda sürümlenir; TAİM ayrı bir projedir.
-- Kararlı ana dal, izole geliştirme dalları, küçük değişiklikler, test ve geri dönüş imkanı.
+- Geliştirme dalları `develop` tabanından açılır. Doğrulanmış sürüm dalları test ve geri dönüş için saklanır.
 - Gizli anahtarlar, imza dosyaları, gerçek aile verileri ve erişim belirteçleri depoya konmaz.
 - Güvenlik ve uyumluluk doğrulanmadan üretim sürümü ilan edilmez.
 
