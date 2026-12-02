@@ -309,7 +309,7 @@ public final class MessageService extends Service {
                 sentReceivedKeys.add(entry.getKey());
             }
             JSONObject payload = new JSONObject().put("time", now).put("nonce", java.util.UUID.randomUUID().toString())
-                    .put("outgoing", outgoing).put("received", received);
+                    .put("outgoing", outgoing).put("received", received).put("phoneDirectory", true);
             relayBusy = true;
             relayWorker.execute(() -> {
                 JSONObject reply = null;
@@ -366,7 +366,7 @@ public final class MessageService extends Service {
                 String id = incoming.optString("id");
                 String frame = incoming.optString("frame");
                 if (!from.matches("[A-Za-z0-9_-]{43}") || !id.matches("[0-9a-f-]{36}")) continue;
-                if (consume(frame, from, id, false)) {
+                if (consume(frame, from, id, false, incoming.optJSONObject("phoneContact"))) {
                     try {
                         relayReceived.put(from + ":" + id, new JSONObject().put("from", from).put("id", id));
                     } catch (JSONException ignored) { }
@@ -549,6 +549,10 @@ public final class MessageService extends Service {
     }
 
     private boolean consume(String frame, String remoteSender, String remoteId, boolean direct) {
+        return consume(frame, remoteSender, remoteId, direct, null);
+    }
+
+    private boolean consume(String frame, String remoteSender, String remoteId, boolean direct, JSONObject phoneContact) {
         try {
             if (frame.startsWith(DeliveryReceipt.PREFIX)) return receiveAck(frame, remoteSender, remoteId, direct);
             if (frame.startsWith(AttachmentWire.PREFIX)) {
@@ -565,8 +569,23 @@ public final class MessageService extends Service {
             if (!link.recipient.equals(PairingLink.fingerprint(DeviceKeys.identity().getPublic()))) return true;
             String person = state.getString("contact." + link.sender, "");
             String signing = state.getString("signing." + link.sender, "");
-            if (person.isEmpty() || signing.isEmpty()) return true;
-            String text = link.open(signingKey(signing), DeviceKeys.messageKeys().getPrivate());
+            PhoneDirectory.Contact discovered = null;
+            PublicKey senderKey;
+            if (person.isEmpty() || signing.isEmpty()) {
+                if (direct || phoneContact == null) return true;
+                discovered = PhoneDirectory.Contact.read(phoneContact);
+                if (!discovered.id.equals(link.sender)) return true;
+                senderKey = discovered.signing;
+            } else {
+                senderKey = signingKey(signing);
+            }
+            String text = link.open(senderKey, DeviceKeys.messageKeys().getPrivate());
+            if (discovered != null) {
+                SharedPreferences.Editor newContact = state.edit();
+                discovered.save(state, newContact, person.isEmpty() ? discovered.name : person);
+                if (!newContact.commit()) return false;
+                if (observer != null) observer.messageArrived(link.sender);
+            }
             if (link.signal) {
                 if (!direct) {
                     PeerTransport peer = transport();

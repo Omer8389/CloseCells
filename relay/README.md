@@ -15,4 +15,16 @@ Worker barındırması için `worker.mjs` kullanılır. D1 bağlaması `DB` adı
 
 Yerel protokol testlerini çalıştırmak için `node --test relay/relay.test.mjs`.
 
-İlk davet eşleştirmesi mevcut yerel Wi‑Fi yöntemini kullanır. Eşleştirmeden sonra Wi‑Fi’ı kapatıp iki farklı mobil bağlantıyla sınayın.
+Davet eşleştirmesi için uygulamanın **Davet ve eşleştirme** menüsü kullanılabilir.
+
+## 0.20 Telefon numarası ve Telegram
+
+**Numarayla kişi ekle** özelliğinin çalışması için iki telefonda 0.20 ve bu aktarıcının aynı HTTPS adresi ile aile anahtarı gerekir. Normal mesajlaşma ve davet için Telegram ayarı gerekmez.
+
+1. [Telegram Gateway](https://gateway.telegram.org/) hesabından bir erişim anahtarı oluştur. Anahtarı sunucuda `TELEGRAM_GATEWAY_TOKEN` olarak ayarla. Telegram hesabını açarken kullanılan oturum kodunun yerine Gateway erişim anahtarını kullan. Gerçek kullanıcılara kod göndermek için [Telegram Gateway fiyatlandırmasını](https://core.telegram.org/gateway) kontrol et.
+2. `openssl rand -hex 32` ile aktarıcıya özel bir gizli anahtar oluştur. Bunu `PHONE_DIRECTORY_KEY` olarak ayarla. Kalıcı veritabanıyla birlikte güvenli biçimde sakla. Anahtar değiştiğinde önceki numara kayıtları aranamaz.
+3. Node sunucusunu yeni dosyalarla yeniden başlat. Var olan SQLite dosyası korunur ve eksik tablolar başlangıçta oluşturulur. Cloudflare Worker dağıtımında güncel `schema.sql` dosyasını aynı D1 veritabanına uygula, `worker.mjs` ile içe aktardığı `phone.mjs` dosyasını dağıt ve iki ortam değişkenini Worker secret olarak tanımla.
+4. İki telefonda **Ayarlar → Numaram ve Telegram** bölümünden ülke kodlu kendi numaranı doğrula. Numaranın Telegram hesabına kayıtlı olması gerekir. Kod isteme düğmesi, Telegram’da bir doğrulama mesajı alınmasına onay verir.
+5. Mesaj alacak telefon **Numaramı bilen doğrulanmış kişiler beni bulup mesaj gönderebilsin** seçeneğini açar. Gönderen **⋮ → Numarayla kişi ekle** ekranında ülke kodlu numarayı ve telefonda kullanılacak adı yazar. İlk mesaj için ayrıca davet onayı gerekmez.
+
+Numara dizini aile anahtarıyla sınırlıdır. Aranan numaranın anahtarlı özeti, cihazın açık anahtarları, görünen adı ve keşfedilebilirlik ayarı veritabanına yazılır. Kişi için yazılan yerel isim karşı telefona veya aktarıcıya gönderilmez. Aktarıcı numarayı kod gönderme isteğinde Telegram’a iletir. Kodlar ve numara isteklerinin gövdeleri sunucu günlüklerine yazılmamalıdır. Akışın sunucu testleri Telegram yanıtlarını taklit eder ve gerçek kod göndermez.

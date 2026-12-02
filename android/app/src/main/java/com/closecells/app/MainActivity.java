@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private static final String ACCEPTED = "accept.confirmed.";
     private boolean resumed;
     private ChatAttachments attachments;
+    private PhoneContacts phoneContacts;
     private String activePerson;
     private LinearLayout activeTranscript;
     private TextView chatRelayStatus;
@@ -80,6 +81,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         state = getSharedPreferences("closecells", MODE_PRIVATE);
+        phoneContacts = new PhoneContacts(this, state, this::showChat);
         attachments = new ChatAttachments(this, state, this::updateChat);
         attachments.restore(savedInstanceState);
         getWindow().setStatusBarColor(FOREST);
@@ -376,7 +378,9 @@ public final class MainActivity extends Activity {
             labels.addView(nameLabel);
             JSONArray messages = ChatHistory.read(state, person);
             JSONObject last = messages.optJSONObject(messages.length() - 1);
-            TextView summary = text(last == null ? "Davet ile eklendi" : last.optString("text"), 13, MUTED);
+            String number = state.getString(PhoneDirectory.LOCAL_NUMBER + person, "");
+            String subtitle = last != null ? last.optString("text") : number.isEmpty() ? "Mesaj yaz" : number;
+            TextView summary = text(subtitle, 13, MUTED);
             summary.setSingleLine(true);
             summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
             labels.addView(summary);
@@ -405,7 +409,7 @@ public final class MainActivity extends Activity {
         if (people.isEmpty()) {
             String message = !query.isEmpty() ? "Eşleşen kişi veya grup yok."
                     : filter.equals("Gruplar") ? "Henüz grup yok."
-                    : "Henüz kişi yok. ⋮ menüsünden davet bağlantısı oluşturabilirsin.";
+                    : "Henüz kişi yok. ⋮ menüsünden numarayla kişi ekleyebilirsin.";
             TextView empty = text(message, 14, MUTED);
             empty.setPadding(dp(2), dp(12), dp(2), dp(8));
             contacts.addView(empty);
@@ -414,6 +418,9 @@ public final class MainActivity extends Activity {
 
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Numarayla kişi ekle").setOnMenuItemClickListener(item -> {
+            phoneContacts.showAddContact(); return true;
+        });
         menu.getMenu().add("Davet ve eşleştirme").setOnMenuItemClickListener(item -> {
             showInviteMenu(); return true;
         });
@@ -422,9 +429,10 @@ public final class MainActivity extends Activity {
         });
         menu.getMenu().add("Ayarlar").setOnMenuItemClickListener(item -> {
             new AlertDialog.Builder(this).setTitle("Ayarlar")
-                    .setItems(new String[]{"Görünen ad", "İnternet aktarımı"}, (dialog, choice) -> {
+                    .setItems(new String[]{"Görünen ad", "İnternet aktarımı", "Numaram ve Telegram"}, (dialog, choice) -> {
                         if (choice == 0) editName(() -> notice("Ayarlar", "Görünen ad kaydedildi."));
-                        else editRelay();
+                        else if (choice == 1) editRelay();
+                        else withName(phoneContacts::showNumberSettings);
                     }).show();
             return true;
         });
