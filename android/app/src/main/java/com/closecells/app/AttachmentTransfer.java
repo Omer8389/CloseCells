@@ -42,6 +42,8 @@ final class AttachmentTransfer {
         final ChatContent content;
         final String fileId;
         long retry;
+        long relayUntil;
+        boolean awaitingDirect;
         boolean finishing;
         boolean direct;
 
@@ -118,6 +120,8 @@ final class AttachmentTransfer {
             else item.retry = SystemClock.elapsedRealtime() + 4_000;
         }
         item.direct = direct;
+        item.awaitingDirect = direct && item.retry != 0;
+        if (direct) item.relayUntil = 0;
         if (item.retry == 0) schedule();
     }
 
@@ -180,8 +184,11 @@ final class AttachmentTransfer {
             try {
                 String pull = AttachmentWire.pack(id, AttachmentWire.PULL, (int) part.length(), new byte[0],
                         item.content.key);
-                if (route.direct(item.link.sender, pull)) item.retry = elapsed + 4_000;
-                else {
+                if (item.awaitingDirect) item.relayUntil = elapsed + 30_000;
+                item.awaitingDirect = elapsed >= item.relayUntil && route.direct(item.link.sender, pull);
+                if (item.awaitingDirect) {
+                    item.retry = elapsed + 4_000;
+                } else {
                     route.relay(item.link.sender, pull);
                     item.retry = elapsed + 10_000;
                 }
