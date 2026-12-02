@@ -112,7 +112,7 @@ public final class MessageService extends Service {
             }
 
             @Override public void relay(String person, String frame) {
-                if (!InternetRelay.enabled(state) || attachmentQueue.size() >= 96) return;
+                if (!InternetRelay.canSync(state) || attachmentQueue.size() >= 96) return;
                 String key = java.util.UUID.randomUUID().toString();
                 attachmentQueue.put(key, new SignalFrame(person, frame, SystemClock.elapsedRealtime() + 30_000));
                 requestRelay();
@@ -223,7 +223,7 @@ public final class MessageService extends Service {
     }
 
     private void pollRelay() {
-        String origin = state.getString(InternetRelay.URL_KEY, "");
+        String origin = InternetRelay.origin(state);
         String access = state.getString(InternetRelay.ACCESS_KEY, "");
         if (!InternetRelay.enabled(state)) {
             signalQueue.clear();
@@ -236,6 +236,10 @@ public final class MessageService extends Service {
             return;
         }
         relayRefreshRequested = false;
+        if (!InternetRelay.canSync(state)) {
+            checkRelay(origin);
+            return;
+        }
         try {
             long now = System.currentTimeMillis();
             JSONArray outgoing = new JSONArray();
@@ -314,28 +318,65 @@ public final class MessageService extends Service {
             relayWorker.execute(() -> {
                 JSONObject reply = null;
                 String failure = "";
+                boolean registrationExpired = false;
                 try { reply = InternetRelay.exchange(connectivity, origin, access, payload); }
                 catch (IOException | GeneralSecurityException | JSONException | SecurityException error) {
                     failure = InternetRelay.explain(error);
+                    registrationExpired = access.isEmpty() && InternetRelay.requiresRegistration(error);
                 }
                 JSONObject result = reply;
                 String status = failure;
-                main.post(() -> finishRelay(origin, access, result, status, sentReceivedKeys, sentAcks, sentSignals));
+                boolean mustRegister = registrationExpired;
+                main.post(() -> finishRelay(origin, access, result, status, mustRegister,
+                        sentReceivedKeys, sentAcks, sentSignals));
             });
         } catch (JSONException failure) {
             main.postDelayed(relayPoll, 10_000);
         }
     }
 
-    private void finishRelay(String origin, String access, JSONObject result, String failure,
+    private void checkRelay(String origin) {
+        relayBusy = true;
+        relayWorker.execute(() -> {
+            String failure = "";
+            try { InternetRelay.checkConnection(connectivity, origin); }
+            catch (IOException | JSONException | SecurityException error) { failure = InternetRelay.explain(error); }
+            String status = failure;
+            main.post(() -> {
+                if (running != this) return;
+                relayBusy = false;
+                if (!InternetRelay.enabled(state)) return;
+                if (!origin.equals(InternetRelay.origin(state)) || InternetRelay.canSync(state)) {
+                    sendQueued();
+                    return;
+                }
+                SharedPreferences.Editor editor = state.edit();
+                if (status.isEmpty()) {
+                    editor.remove(InternetRelay.ERROR_KEY).putLong(InternetRelay.LAST_SUCCESS_KEY, System.currentTimeMillis());
+                } else {
+                    editor.putString(InternetRelay.ERROR_KEY, status);
+                }
+                editor.apply();
+                main.removeCallbacks(relayPoll);
+                main.postDelayed(relayPoll, 30_000);
+            });
+        });
+    }
+
+    private void finishRelay(String origin, String access, JSONObject result, String failure, boolean mustRegister,
             java.util.ArrayList<String> sentReceived, java.util.HashMap<String, String> sentAcks,
             Set<String> sentSignals) {
         if (running != this) return;
         relayBusy = false;
-        if (!InternetRelay.enabled(state) || !origin.equals(state.getString(InternetRelay.URL_KEY, ""))
+        if (!InternetRelay.enabled(state) || !origin.equals(InternetRelay.origin(state))
                 || !access.equals(state.getString(InternetRelay.ACCESS_KEY, ""))) {
             relayReceived.clear();
             requestRelay();
+            return;
+        }
+        if (mustRegister) {
+            state.edit().remove(PhoneDirectory.VERIFIED_ORIGIN).remove(InternetRelay.ERROR_KEY).apply();
+            sendQueued();
             return;
         }
         if (result == null && !failure.isEmpty()) state.edit().putString(InternetRelay.ERROR_KEY, failure).apply();
@@ -413,7 +454,7 @@ public final class MessageService extends Service {
 
     private boolean queueSignal(String peer, List<String> parts) {
         String encoded = state.getString("encryption." + peer, "");
-        if (!InternetRelay.enabled(state) || encoded.isEmpty() || !state.contains("contact." + peer)
+        if (!InternetRelay.canSync(state) || encoded.isEmpty() || !state.contains("contact." + peer)
                 || signalQueue.size() + parts.size() > 96) {
             return false;
         }
@@ -436,7 +477,7 @@ public final class MessageService extends Service {
     }
 
     private void attemptDirect() {
-        boolean relayEnabled = InternetRelay.enabled(state);
+        boolean relayEnabled = InternetRelay.canSync(state);
         if (usedRelay != relayEnabled) {
             usedRelay = relayEnabled;
             attempts.clear();
@@ -461,7 +502,9 @@ public final class MessageService extends Service {
                 }
                 PeerTransport direct = relayEnabled ? transport() : peers;
                 if (!relayEnabled && (direct == null || !direct.hasOpenChannel(message.recipient))) {
-                    updatePeerStatus(message.recipient, "Yeni P2P bağlantısı için HTTPS aktarımını aç");
+                    updatePeerStatus(message.recipient, InternetRelay.enabled(state)
+                            ? "Yeni P2P bağlantısı için numaranı doğrula"
+                            : "Yeni P2P bağlantısı için HTTPS aktarımını aç");
                     continue;
                 }
                 if (direct == null) {

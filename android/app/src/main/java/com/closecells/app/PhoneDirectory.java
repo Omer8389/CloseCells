@@ -15,11 +15,17 @@ import org.json.JSONObject;
 
 final class PhoneDirectory {
     static final String LOCAL_NUMBER = "phone-contact-number.";
+    static final String VERIFIED_ORIGIN = "phone-directory-origin";
+    static final String VERIFIED_NUMBER = "phone-directory-number";
     private static final Base64.Decoder WIRE_DECODER = Base64.getUrlDecoder();
     private static final Base64.Encoder STORAGE_ENCODER = Base64.getEncoder();
     private static final Base64.Encoder WIRE_ENCODER = Base64.getUrlEncoder().withoutPadding();
 
     private PhoneDirectory() {}
+
+    static boolean registered(SharedPreferences state) {
+        return InternetRelay.origin(state).equals(state.getString(VERIFIED_ORIGIN, ""));
+    }
 
     static String number(String input) throws IOException {
         String normalized = input.trim().replaceAll("[\\s().\\-]", "");

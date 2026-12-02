@@ -28,12 +28,35 @@ final class InternetRelay {
     static final String ERROR_KEY = "relay-last-error";
     static final String LAST_SUCCESS_KEY = "relay-last-success";
 
-    static boolean configured(SharedPreferences state) {
-        return !state.getString(URL_KEY, "").isEmpty() && !state.getString(ACCESS_KEY, "").isEmpty();
+    static String origin(SharedPreferences state) {
+        String origin = state.getString(URL_KEY, "");
+        return origin.isEmpty() ? DEFAULT_ORIGIN : origin;
     }
 
     static boolean enabled(SharedPreferences state) {
-        return state.getBoolean(ENABLED_KEY, true) && configured(state);
+        return state.getBoolean(ENABLED_KEY, true);
+    }
+
+    static boolean canSync(SharedPreferences state) {
+        return enabled(state) && (!state.getString(ACCESS_KEY, "").isEmpty() || PhoneDirectory.registered(state));
+    }
+
+    static void checkConnection(ConnectivityManager connectivity, String origin) throws IOException, JSONException {
+        HttpsURLConnection connection = connection(connectivity, origin, "/health");
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(8_000);
+            connection.setReadTimeout(10_000);
+            int status = connection.getResponseCode();
+            if (status != 200) throw new RelayHttpException(status);
+            if (!readResponse(connection.getInputStream(), 4096).optBoolean("ok")) throw new IOException();
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    static boolean requiresRegistration(Exception error) {
+        return error instanceof RelayHttpException && ((RelayHttpException) error).status == 403;
     }
 
     static String explain(Exception failure) {
@@ -121,7 +144,7 @@ final class InternetRelay {
             connection.setReadTimeout(10_000);
             connection.setDoOutput(true);
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            connection.setRequestProperty("Authorization", "Bearer " + token);
+            if (!token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
             connection.setRequestProperty("X-CloseCells-Key", BASE64.encodeToString(identity.getPublic().getEncoded()));
             connection.setRequestProperty("X-CloseCells-Signature", BASE64.encodeToString(signature.sign()));
             byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
@@ -130,7 +153,7 @@ final class InternetRelay {
                 out.write(bytes);
             }
             int status = connection.getResponseCode();
-            if (status == 200) return readResponse(connection.getInputStream(), phone ? 4096 : 60_000);
+            if (status == 200) return readResponse(connection.getInputStream(), 60_000);
             if (!phone) throw new RelayHttpException(status);
             String code = "";
             try {

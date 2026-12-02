@@ -59,6 +59,8 @@ public final class MainActivity extends Activity {
     private boolean resumed;
     private ChatAttachments attachments;
     private PhoneContacts phoneContacts;
+    private PhoneBook phoneBook;
+    private Button setupButton;
     private String activePerson;
     private LinearLayout activeTranscript;
     private TextView chatRelayStatus;
@@ -66,6 +68,7 @@ public final class MainActivity extends Activity {
     private final SharedPreferences.OnSharedPreferenceChangeListener relayStatusListener = (prefs, key) -> {
         if (InternetRelay.URL_KEY.equals(key) || InternetRelay.ACCESS_KEY.equals(key)
                 || InternetRelay.ENABLED_KEY.equals(key)
+                || PhoneDirectory.VERIFIED_ORIGIN.equals(key)
                 || InternetRelay.LAST_SUCCESS_KEY.equals(key) || InternetRelay.ERROR_KEY.equals(key)) {
             updateRelayStatus();
         }
@@ -81,7 +84,11 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         state = getSharedPreferences("closecells", MODE_PRIVATE);
-        phoneContacts = new PhoneContacts(this, state, this::showChat);
+        phoneBook = new PhoneBook(this, state, this::phoneBookChanged);
+        phoneContacts = new PhoneContacts(this, state, this::showChat, () -> {
+            updateSetupButton();
+            phoneBook.refresh(false);
+        });
         attachments = new ChatAttachments(this, state, this::updateChat);
         attachments.restore(savedInstanceState);
         getWindow().setStatusBarColor(FOREST);
@@ -151,6 +158,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        phoneBook.shown();
         if (activePerson != null && messageObserver.isChatVisible(activePerson)) {
             MessageService.markRead(state, activePerson);
             updateChat(activePerson);
@@ -167,6 +175,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        phoneBook.hidden();
         super.onPause();
     }
 
@@ -189,6 +198,11 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == PhoneBook.PERMISSION_REQUEST) {
+            phoneBook.permissionResult(results.length > 0
+                    && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+            return;
+        }
         if (request == 81) MessageService.refreshBadge();
         if (request == ChatAttachments.LOCATION) attachments.locationResult();
     }
@@ -311,6 +325,10 @@ public final class MainActivity extends Activity {
         }
         tintFilters(buttons);
         body.addView(filters);
+        setupButton = new Button(this);
+        setupButton.setAllCaps(false);
+        body.addView(setupButton, new LinearLayout.LayoutParams(-1, -2));
+        updateSetupButton();
         root.addView(body);
         ScrollView list = new ScrollView(this);
         contacts = new LinearLayout(this);
@@ -330,6 +348,23 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable text) {}
         });
         renderContacts();
+    }
+
+    private void phoneBookChanged() {
+        if (activePerson == null) renderContacts();
+        updateSetupButton();
+    }
+
+    private void updateSetupButton() {
+        if (setupButton == null) return;
+        boolean verified = PhoneDirectory.registered(state);
+        boolean visible = !verified || !phoneBook.enabled();
+        setupButton.setVisibility(visible ? View.VISIBLE : View.GONE);
+        setupButton.setText(verified ? "Rehberde CloseCells kullananları bul" : "Telefon numaranı doğrula");
+        setupButton.setOnClickListener(view -> {
+            if (PhoneDirectory.registered(state)) phoneBook.setup();
+            else withName(phoneContacts::showNumberSettings);
+        });
     }
 
     private void tintFilters(ArrayList<Button> buttons) {
@@ -418,6 +453,11 @@ public final class MainActivity extends Activity {
 
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Rehberden kişi bul").setOnMenuItemClickListener(item -> {
+            if (PhoneDirectory.registered(state)) phoneBook.setup();
+            else withName(phoneContacts::showNumberSettings);
+            return true;
+        });
         menu.getMenu().add("Numarayla kişi ekle").setOnMenuItemClickListener(item -> {
             phoneContacts.showAddContact(); return true;
         });
@@ -442,22 +482,21 @@ public final class MainActivity extends Activity {
     private static final int PICK_RELAY_SETTINGS = 108;
 
     private String relayStatus(boolean settings) {
-        if (!InternetRelay.configured(state)) {
-            return settings ? "İki telefonda da aynı ayar dosyasını aç." : "İnternet aktarımını kur";
-        }
         if (!InternetRelay.enabled(state)) {
             return settings ? "HTTPS kapalı. Açık P2P bağlantıları çalışmaya devam eder." : "HTTPS aktarımı kapalı";
         }
         String error = state.getString(InternetRelay.ERROR_KEY, "");
         if (!error.isEmpty()) return error;
         long last = state.getLong(InternetRelay.LAST_SUCCESS_KEY, 0);
-        if (last == 0) return "Ayarlar kaydedildi. İnternet bağlantısı sınanıyor…";
+        if (last == 0) return "HTTPS aktarıcısına bağlanılıyor…";
+        if (!InternetRelay.canSync(state)) return "HTTPS bağlı · Mesajlaşmak için numaranı doğrula";
         if (settings) return "Aktarıcı bağlı · "
                 + android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(last));
         return "İnternet aktarımı bağlı";
     }
 
     private void updateRelayStatus() {
+        updateSetupButton();
         if (chatRelayStatus != null) chatRelayStatus.setText(chatConnectionStatus());
         if (relaySettingsStatus != null) relaySettingsStatus.setText(relayStatus(true));
     }
@@ -494,7 +533,7 @@ public final class MainActivity extends Activity {
         EditText access = new EditText(this);
         access.setSingleLine(true);
         access.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        access.setHint("Aile erişim anahtarı");
+        access.setHint("Özel aktarıcı aile anahtarı (isteğe bağlı)");
         access.setText(state.getString(InternetRelay.ACCESS_KEY, ""));
         fields.addView(access, new LinearLayout.LayoutParams(-1, -2));
 
@@ -503,14 +542,12 @@ public final class MainActivity extends Activity {
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("İnternet aktarımı")
                 .setView(scroll).setNegativeButton("Kapat", null)
                 .setPositiveButton("Kaydet ve bağlan", null);
-        if (InternetRelay.configured(state)) {
-            boolean enabled = InternetRelay.enabled(state);
-            builder.setNeutralButton(enabled ? "HTTPS’i kapat" : "HTTPS’i aç", (d, w) -> {
-                state.edit().putBoolean(InternetRelay.ENABLED_KEY, !enabled)
-                        .remove(InternetRelay.LAST_SUCCESS_KEY).remove(InternetRelay.ERROR_KEY).apply();
-                MessageService.sendQueued();
-            });
-        }
+        boolean enabled = InternetRelay.enabled(state);
+        builder.setNeutralButton(enabled ? "HTTPS’i kapat" : "HTTPS’i aç", (d, w) -> {
+            state.edit().putBoolean(InternetRelay.ENABLED_KEY, !enabled)
+                    .remove(InternetRelay.LAST_SUCCESS_KEY).remove(InternetRelay.ERROR_KEY).apply();
+            MessageService.sendQueued();
+        });
         AlertDialog dialog = builder.create();
         relaySettingsStatus = status;
         dialog.setOnDismissListener(unused -> {
@@ -532,7 +569,7 @@ public final class MainActivity extends Activity {
                     try { origin = InternetRelay.normalizedUrl(address.getText().toString().trim()); }
                     catch (IOException invalid) { address.setError("Geçerli bir HTTPS servis adresi gir."); return; }
                     String token = access.getText().toString().trim();
-                    if (!RelaySettings.validAccessKey(token)) {
+                    if (!token.isEmpty() && !RelaySettings.validAccessKey(token)) {
                         access.setError("Geçerli aile erişim anahtarını gir.");
                         return;
                     }
@@ -837,7 +874,8 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Vazgeç", null).setPositiveButton("Sil", (dialog, which) -> {
                     try {
                         save(state.edit().remove(CONTACT_PREFIX + person).remove(SIGNING + person)
-                                .remove(ENCRYPTION + person).remove(ChatHistory.PREFIX + person));
+                                .remove(ENCRYPTION + person).remove(ChatHistory.PREFIX + person)
+                                .putBoolean(PhoneBook.SKIP + person, true));
                         MessageService.markRead(state, person);
                         if (person.equals(activePerson)) exitChat();
                         else renderContacts();

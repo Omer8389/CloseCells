@@ -18,8 +18,6 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 final class PhoneContacts {
-    private static final String VERIFIED_ORIGIN = "phone-directory-origin";
-    private static final String VERIFIED_NUMBER = "phone-directory-number";
     private static final String PENDING = "phone-directory-challenge";
     private static final String PENDING_ORIGIN = "phone-directory-challenge-origin";
     private static final String PENDING_NUMBER = "phone-directory-challenge-number";
@@ -27,11 +25,13 @@ final class PhoneContacts {
     private final Activity activity;
     private final SharedPreferences state;
     private final Consumer<String> openChat;
+    private final Runnable onRegistered;
 
-    PhoneContacts(Activity activity, SharedPreferences state, Consumer<String> openChat) {
+    PhoneContacts(Activity activity, SharedPreferences state, Consumer<String> openChat, Runnable onRegistered) {
         this.activity = activity;
         this.state = state;
         this.openChat = openChat;
+        this.onRegistered = onRegistered;
     }
 
     void showAddContact() {
@@ -55,7 +55,7 @@ final class PhoneContacts {
                 SharedPreferences.Editor editor = state.edit();
                 PhoneDirectory.assignNumber(state, editor, number, contact.id);
                 contact.save(state, editor, alias);
-                store(editor);
+                store(editor.remove(PhoneBook.SKIP + contact.id));
                 dialog.dismiss();
                 openChat.accept(contact.id);
             });
@@ -78,8 +78,18 @@ final class PhoneContacts {
             boolean registered = response.getBoolean("registered");
             boolean visible = response.getBoolean("discoverable");
             dialog.dismiss();
-            if (registered) showVisibility(visible);
-            else showRegistration();
+            if (registered) {
+                store(state.edit().putString(PhoneDirectory.VERIFIED_ORIGIN, origin));
+                MessageService.sendQueued();
+                onRegistered.run();
+                showVisibility(visible);
+            } else {
+                if (PhoneDirectory.registered(state)) {
+                    store(state.edit().remove(PhoneDirectory.VERIFIED_ORIGIN));
+                    MessageService.sendQueued();
+                }
+                showRegistration();
+            }
         });
         dialog.setOnShowListener(unused -> {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> lookup.run());
@@ -130,8 +140,10 @@ final class PhoneContacts {
             send(dialog, feedback, () -> PhoneDirectory.request("verify").put("challenge", challenge)
                     .put("code", value).put("discoverable", discoverable), response -> {
                 if (!response.getBoolean("registered")) throw new IOException("Numara doğrulanamadı.");
-                store(state.edit().putString(VERIFIED_ORIGIN, origin).putString(VERIFIED_NUMBER, number)
+                store(state.edit().putString(PhoneDirectory.VERIFIED_ORIGIN, origin).putString(PhoneDirectory.VERIFIED_NUMBER, number)
                         .remove(PENDING).remove(PENDING_NUMBER).remove(PENDING_ORIGIN).remove(PENDING_EXPIRES));
+                MessageService.sendQueued();
+                onRegistered.run();
                 dialog.dismiss();
                 showVisibility(response.getBoolean("discoverable"));
             });
@@ -141,8 +153,8 @@ final class PhoneContacts {
     private void showVisibility(boolean discoverable) {
         LinearLayout fields = fields();
         TextView verified = feedback(fields);
-        String number = origin().equals(state.getString(VERIFIED_ORIGIN, ""))
-                ? state.getString(VERIFIED_NUMBER, "") : "";
+        String number = origin().equals(state.getString(PhoneDirectory.VERIFIED_ORIGIN, ""))
+                ? state.getString(PhoneDirectory.VERIFIED_NUMBER, "") : "";
         verified.setText(number.isEmpty() ? "Bu cihazın numarası doğrulandı." : "Doğrulanan numara " + number);
         CheckBox visible = discovery(fields, discoverable);
         TextView feedback = feedback(fields);
@@ -216,12 +228,12 @@ final class PhoneContacts {
     private boolean requireRelay() {
         if (InternetRelay.enabled(state)) return true;
         new AlertDialog.Builder(activity).setTitle("HTTPS aktarımını aç")
-                .setMessage("Numara doğrulama ve kişi bulma için iki telefonun numara destekli aynı aktarıcıyı kullanması gerekiyor.")
+                .setMessage("Numara doğrulama ve kişi bulma için HTTPS’i aç.")
                 .setPositiveButton("Tamam", null).show();
         return false;
     }
 
-    private String origin() { return state.getString(InternetRelay.URL_KEY, ""); }
+    private String origin() { return InternetRelay.origin(state); }
 
     private void send(AlertDialog dialog, TextView feedback, Request request, Success success) {
         if (!InternetRelay.enabled(state)) {

@@ -16,7 +16,7 @@ function reject(error, status) {
 }
 
 export function directoryEnabled(env) {
-  return typeof env.PHONE_DIRECTORY_KEY === "string" && SECRET.test(env.PHONE_DIRECTORY_KEY);
+  return !!env.DB && typeof env.PHONE_DIRECTORY_KEY === "string" && SECRET.test(env.PHONE_DIRECTORY_KEY);
 }
 
 function gatewayEnabled(env) {
@@ -28,10 +28,11 @@ function validName(name) {
     && name.trim() === name && !/[\p{C}\r\n]/u.test(name);
 }
 
-async function numberKey(secret, number) {
-  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), {
-    name:"HMAC", hash:"SHA-256"
-  }, false, ["sign"]);
+function directoryKey(secret) {
+  return crypto.subtle.importKey("raw", encoder.encode(secret), {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
+}
+
+async function numberKey(key, number) {
   const hmac = await crypto.subtle.sign("HMAC", key, encoder.encode("CloseCells phone v1\n" + number));
   return Array.from(new Uint8Array(hmac), x => x.toString(16).padStart(2, "0")).join("");
 }
@@ -87,7 +88,7 @@ async function start(env, auth, data, now) {
       || !validName(name) || !await validEncryptionKey(encryption)) return reject("invalid_phone_request", 400);
   if (!gatewayEnabled(env)) return reject("telegram_unconfigured", 503);
   const db = env.DB;
-  const key = await numberKey(env.PHONE_DIRECTORY_KEY, number);
+  const key = await numberKey(await directoryKey(env.PHONE_DIRECTORY_KEY), number);
   await db.batch([
     db.prepare("DELETE FROM phone_challenges WHERE expires <= ?").bind(now),
     db.prepare("DELETE FROM phone_limits WHERE expires <= ?").bind(now)
@@ -139,22 +140,63 @@ async function check(env, auth, data, now) {
 }
 
 async function lookup(env, auth, data, now) {
-  const number = data.number;
-  if (!E164.test(typeof number === "string" ? number : "")) return reject("invalid_phone_request", 400);
+  const many = data.action === "contacts";
+  const values = many ? data.numbers : [data.number];
+  if (!Array.isArray(values) || values.length < 1 || values.length > 60
+      || !values.every(number => typeof number === "string" && E164.test(number))) {
+    return reject("invalid_phone_request", 400);
+  }
   const db = env.DB;
   const own = await db.prepare("SELECT number_key FROM phone_directory WHERE device = ?").bind(auth.id).first();
   if (!own) return reject("phone_registration_required", 403);
-  if (!await limit(db, "lookup:" + auth.id, now, HOUR, 30)) return reject("phone_rate_limited", 429);
-  const key = await numberKey(env.PHONE_DIRECTORY_KEY, number);
-  if (own.number_key === key) return reject("own_number", 400);
+  if (!await limit(db, (many ? "contacts:" : "lookup:") + auth.id, now, HOUR, many ? 120 : 30)) {
+    return reject("phone_rate_limited", 429);
+  }
+  const numbersByKey = new Map();
+  const hashKey = await directoryKey(env.PHONE_DIRECTORY_KEY);
+  const hashed = await Promise.all([...new Set(values)].map(async number => [number, await numberKey(hashKey, number)]));
+  for (const [number, key] of hashed) {
+    if (key === own.number_key) {
+      if (!many) return reject("own_number", 400);
+    } else {
+      numbersByKey.set(key, number);
+    }
+  }
+  if (numbersByKey.size === 0) return result({contacts:[]});
+  const keys = [...numbersByKey.keys()];
   const other = await db.prepare(
-    "SELECT device,signing_key,encryption_key,display_name FROM phone_directory WHERE number_key = ? AND discoverable = 1"
-  ).bind(key).first();
-  if (!other) return reject("phone_not_found", 404);
-  await db.prepare(
-    "INSERT OR REPLACE INTO phone_links (sender,recipient,sender_number,recipient_number) VALUES (?,?,?,?)"
-  ).bind(auth.id, other.device, own.number_key, key).run();
-  return result({contact:identityCard(other)});
+    "SELECT device,number_key,signing_key,encryption_key,display_name FROM phone_directory " +
+    "WHERE discoverable = 1 AND number_key IN (" + keys.map(() => "?").join(",") + ")"
+  ).bind(...keys).all();
+  if (other.results.length > 0) {
+    await db.batch(other.results.map(row => db.prepare(
+      "INSERT OR REPLACE INTO phone_links (sender,recipient,sender_number,recipient_number) VALUES (?,?,?,?)"
+    ).bind(auth.id, row.device, own.number_key, row.number_key)));
+  }
+  if (many) return result({
+    contacts:other.results.map(row => ({number:numbersByKey.get(row.number_key), contact:identityCard(row)}))
+  });
+  return other.results.length > 0 ? result({contact:identityCard(other.results[0])}) : reject("phone_not_found", 404);
+}
+
+export async function hasPhoneIdentity(env, device) {
+  return directoryEnabled(env) && !!await env.DB.prepare("SELECT 1 FROM phone_directory WHERE device = ?")
+    .bind(device).first();
+}
+
+export async function restrictPhoneOutbox(env, sender, outgoing) {
+  if (outgoing.length === 0) return outgoing;
+  const recipients = [...new Set(outgoing.map(packet => packet.to))];
+  const placeholders = recipients.map(() => "?").join(",");
+  const rows = await env.DB.prepare(
+    "SELECT CASE WHEN l.sender = ? THEN l.recipient ELSE l.sender END AS peer FROM phone_links l " +
+    "JOIN phone_directory s ON s.device = l.sender AND s.number_key = l.sender_number " +
+    "JOIN phone_directory r ON r.device = l.recipient AND r.number_key = l.recipient_number " +
+    "WHERE (l.sender = ? AND l.recipient IN (" + placeholders + ")) " +
+    "OR (l.recipient = ? AND l.sender IN (" + placeholders + "))"
+  ).bind(sender, sender, ...recipients, sender, ...recipients).all();
+  const peers = new Set(rows.results.map(row => row.peer));
+  return outgoing.filter(packet => peers.has(packet.to));
 }
 
 export async function phoneRequest(env, auth, data, now) {
@@ -162,7 +204,8 @@ export async function phoneRequest(env, auth, data, now) {
   switch (data.action) {
     case "start": return start(env, auth, data, now);
     case "verify": return check(env, auth, data, now);
-    case "lookup": return lookup(env, auth, data, now);
+    case "lookup":
+    case "contacts": return lookup(env, auth, data, now);
     case "status": {
       const row = await env.DB.prepare("SELECT discoverable FROM phone_directory WHERE device = ?")
         .bind(auth.id).first();

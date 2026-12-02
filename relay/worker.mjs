@@ -1,4 +1,4 @@
-import {addPhoneCards, phoneRequest} from "./phone.mjs";
+import {addPhoneCards, directoryEnabled, hasPhoneIdentity, phoneRequest, restrictPhoneOutbox} from "./phone.mjs";
 
 const API = "/v1/sync";
 const PHONE_API = "/v1/phone";
@@ -101,7 +101,8 @@ export default {
     const token = request.headers.get("authorization") ?? "";
     if (typeof env.RELAY_ACCESS_KEY !== "string" || env.RELAY_ACCESS_KEY.length < 24)
       return reply({error:"unconfigured"}, 503);
-    if (!sameSecret(token, "Bearer " + env.RELAY_ACCESS_KEY)) return reply({error:"unauthorized"}, 401);
+    const familyAccess = sameSecret(token, "Bearer " + env.RELAY_ACCESS_KEY);
+    if (!familyAccess && (token !== "" || !directoryEnabled(env))) return reply({error:"unauthorized"}, 401);
 
     let body, input, sender;
     try {
@@ -123,6 +124,8 @@ export default {
 
     const db = env.DB;
     try {
+      if (!familyAccess && !phone && !await hasPhoneIdentity(env, sender))
+        return reply({error:"phone_registration_required"}, 403);
       const replay = await db.prepare("INSERT OR IGNORE INTO used_nonce(device, nonce, expiry) VALUES (?, ?, ?)")
         .bind(sender, nonce, now + 2 * WINDOW).run();
       if (replay.meta.changes !== 1) return reply({error:"duplicate_request"}, 409);
@@ -131,6 +134,7 @@ export default {
         const outcome = await phoneRequest(env, {id:sender, signing:request.headers.get("x-closecells-key")}, input, now);
         return reply(outcome.data, outcome.status);
       }
+      const allowed = familyAccess ? outgoing : await restrictPhoneOutbox(env, sender, outgoing);
       const operations = [
         db.prepare("DELETE FROM used_nonce WHERE expiry <= ?").bind(now),
         db.prepare("DELETE FROM mailbox WHERE expiry <= ?").bind(now)
@@ -139,7 +143,7 @@ export default {
         operations.push(db.prepare("DELETE FROM mailbox WHERE recipient = ? AND sender = ? AND id = ?")
           .bind(sender, item.from, item.id));
       }
-      for (const item of outgoing) {
+      for (const item of allowed) {
         operations.push(db.prepare(
           "INSERT OR IGNORE INTO mailbox (recipient, sender, id, frame, expiry) " +
           "SELECT ?, ?, ?, ?, ? WHERE " +
@@ -149,7 +153,7 @@ export default {
       }
       const results = await db.batch(operations);
       const accepted = [];
-      for (const [index, item] of outgoing.entries()) {
+      for (const [index, item] of allowed.entries()) {
         const result = results[2 + received.length + index];
         if (result.meta.changes || await db.prepare(
           "SELECT 1 AS present FROM mailbox WHERE recipient = ? AND sender = ? AND id = ? AND frame = ?"

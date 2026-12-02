@@ -22,7 +22,7 @@ function signedRequest(person, path, fields, access = token, nonce = randomUUID(
   const signature = createSign("sha256").update(domain + "\n" + body)
     .sign(person.privateKey).toString("base64url");
   return new Request("https://relay.example" + path, {
-    method:"POST", body, headers:{"Authorization":"Bearer " + access,
+    method:"POST", body, headers:{...(access ? {"Authorization":"Bearer " + access} : {}),
       "X-CloseCells-Key":person.key,"X-CloseCells-Signature":signature}
   });
 }
@@ -113,20 +113,20 @@ function phoneFixture(t) {
   return {env,sent};
 }
 
-function numberRequest(env, person, action, fields = {}, nonce = randomUUID()) {
-  return worker.fetch(signedRequest(person, "/v1/phone", {action,...fields}, token, nonce), env);
+function numberRequest(env, person, action, fields = {}, nonce = randomUUID(), access = token) {
+  return worker.fetch(signedRequest(person, "/v1/phone", {action,...fields}, access, nonce), env);
 }
 
-async function startCode(env, person, number, name) {
+async function startCode(env, person, number, name, access = token) {
   const {publicKey} = generateKeyPairSync("rsa", {modulusLength:2048});
   const encryption = publicKey.export({type:"spki",format:"der"}).toString("base64url");
-  const started = await numberRequest(env, person, "start", {number, name, encryption, consent:true});
+  const started = await numberRequest(env, person, "start", {number, name, encryption, consent:true}, randomUUID(), access);
   assert.equal(started.status,200);
   return {challenge:(await started.json()).challenge,encryption};
 }
 
-async function verifyCode(env, person, challenge, discoverable, code = "123456") {
-  return numberRequest(env, person, "verify", {challenge,discoverable,code});
+async function verifyCode(env, person, challenge, discoverable, code = "123456", access = token) {
+  return numberRequest(env, person, "verify", {challenge,discoverable,code}, randomUUID(), access);
 }
 
 test("Telegram verification binds a phone number to the requesting signing key and detects wrong codes", async t => {
@@ -205,4 +205,45 @@ test("relay without phone credentials remains available for older messaging clie
   assert.equal(missing.status,503);
   assert.deepEqual(await missing.json(),{error:"phone_directory_unconfigured"});
   assert.equal((await worker.fetch(request(a,[],[],token,randomUUID(),true),env)).status,200);
+});
+
+test("automatic access uses verified device signatures, discovers matches, and relays either direction without a family key", async t => {
+  const {env} = phoneFixture(t);
+  const a = identity(), b = identity(), hidden = identity();
+  const status = await numberRequest(env,a,"status",{},randomUUID(),"");
+  assert.deepEqual(await status.json(),{registered:false,discoverable:false});
+  assert.equal((await worker.fetch(request(a,[],[],""),env)).status,403);
+  assert.equal((await numberRequest(env,a,"contacts",{numbers:[bobNumber]},randomUUID(),"")).status,403);
+  const hiddenNumber = "+905550001103";
+  for (const [device, number, name, discoverable] of [
+    [a,aliceNumber,"Ömer",false],[b,bobNumber,"Fatma",true],[hidden,hiddenNumber,"Test",false]
+  ]) {
+    const {challenge} = await startCode(env,device,number,name,"");
+    const registered = await verifyCode(env,device,challenge,discoverable,"123456","");
+    assert.equal(registered.status,200);
+  }
+  const frame = "closecells://mesaj/QUJD.REVG";
+  const packet = {id:randomUUID(),to:b.id,frame};
+  const unrelated = {id:randomUUID(),to:hidden.id,frame};
+  const beforeDiscovery = await worker.fetch(request(a,[packet],[],""),env);
+  assert.deepEqual((await beforeDiscovery.json()).accepted,[]);
+  assert.equal((await worker.fetch(request(a,[packet],[],"wrong"),env)).status,401);
+  const lookup = await numberRequest(env,a,"contacts",{
+    numbers:[bobNumber,hiddenNumber,aliceNumber,bobNumber]
+  },randomUUID(),"");
+  assert.equal(lookup.status,200);
+  const {contacts} = await lookup.json();
+  assert.equal(contacts.length,1);
+  assert.equal(contacts[0].number,bobNumber);
+  assert.equal(contacts[0].contact.id,b.id);
+
+  const sent = await worker.fetch(request(a,[unrelated,packet],[],""),env);
+  assert.deepEqual((await sent.json()).accepted,[{to:b.id,id:packet.id}]);
+  const received = await worker.fetch(request(b,[],[],"",randomUUID(),true),env);
+  assert.equal((await received.json()).inbox[0].phoneContact.id,a.id);
+  const ack = {id:packet.id,to:a.id,frame:"CC6-ACK:" + packet.id + ":QUJD"};
+  const reply = await worker.fetch(request(b,[ack],[{from:a.id,id:packet.id}],""),env);
+  assert.deepEqual((await reply.json()).accepted,[{to:a.id,id:packet.id}]);
+  const confirmed = await worker.fetch(request(a,[],[],""),env);
+  assert.deepEqual((await confirmed.json()).inbox,[{from:b.id,id:packet.id,frame:ack.frame}]);
 });
