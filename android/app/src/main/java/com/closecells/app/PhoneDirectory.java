@@ -15,8 +15,8 @@ import org.json.JSONObject;
 
 final class PhoneDirectory {
     static final String LOCAL_NUMBER = "phone-contact-number.";
-    static final String VERIFIED_ORIGIN = "phone-directory-origin";
-    static final String VERIFIED_NUMBER = "phone-directory-number";
+    static final String REGISTERED_ORIGIN = "phone-directory-origin";
+    static final String REGISTERED_NUMBER = "phone-directory-number";
     private static final Base64.Decoder WIRE_DECODER = Base64.getUrlDecoder();
     private static final Base64.Encoder STORAGE_ENCODER = Base64.getEncoder();
     private static final Base64.Encoder WIRE_ENCODER = Base64.getUrlEncoder().withoutPadding();
@@ -24,7 +24,7 @@ final class PhoneDirectory {
     private PhoneDirectory() {}
 
     static boolean registered(SharedPreferences state) {
-        return InternetRelay.origin(state).equals(state.getString(VERIFIED_ORIGIN, ""));
+        return InternetRelay.origin(state).equals(state.getString(REGISTERED_ORIGIN, ""));
     }
 
     static String number(String input) throws IOException {
@@ -40,8 +40,9 @@ final class PhoneDirectory {
                 .put("nonce", UUID.randomUUID().toString());
     }
 
-    static JSONObject start(String number, String profileName) throws GeneralSecurityException, IOException, JSONException {
-        return request("start").put("number", number).put("name", profileName).put("consent", true)
+    static JSONObject registration(String number, String profileName, boolean discoverable)
+            throws GeneralSecurityException, IOException, JSONException {
+        return request("register").put("number", number).put("name", profileName).put("discoverable", discoverable)
                 .put("encryption", WIRE_ENCODER.encodeToString(DeviceKeys.messageKeys().getPublic().getEncoded()));
     }
 
@@ -119,20 +120,14 @@ final class PhoneDirectory {
             switch (code) {
                 case "phone_directory_unconfigured":
                     return "Bu aktarıcıda numara ile kişi ekleme henüz kurulmamış.";
-                case "telegram_unconfigured":
-                    return "Aktarıcıda Telegram doğrulaması henüz kurulmamış.";
-                case "telegram_code_unavailable":
-                    return "Telegram kodu gönderilemedi. Numaranın Telegram hesabına kayıtlı olduğunu kontrol et.";
+                case "number_already_registered":
+                    return "Bu numara başka bir CloseCells cihazına kayıtlı veya cihaz anahtarı değişmiş.";
                 case "phone_registration_required":
-                    return "Önce kendi numaranı Telegram ile doğrula.";
+                    return "Önce kendi numaranı CloseCells’e kaydet.";
                 case "phone_not_found":
-                    return "Bu numara CloseCells’te bulunamadı. Kişi numarasını doğrulayıp bulunmaya izin vermeli.";
+                    return "Bu numara CloseCells’te bulunamadı. Kişi numarasını kaydedip bulunmaya izin vermeli.";
                 case "own_number":
                     return "Kendi numaranı kişi olarak ekleyemezsin.";
-                case "challenge_unavailable":
-                    return "Bu kodun süresi veya deneme hakkı dolmuş. Yeni kod iste.";
-                case "invalid_code":
-                    return "Kod hatalı. Telegram’daki altı haneli kodu kontrol et.";
                 case "phone_rate_limited":
                     return "Çok fazla istek yapıldı. Daha sonra tekrar dene.";
                 case "invalid_phone_request":

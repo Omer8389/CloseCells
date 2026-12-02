@@ -375,7 +375,7 @@ public final class MessageService extends Service {
             return;
         }
         if (mustRegister) {
-            state.edit().remove(PhoneDirectory.VERIFIED_ORIGIN).remove(InternetRelay.ERROR_KEY).apply();
+            state.edit().remove(PhoneDirectory.REGISTERED_ORIGIN).remove(InternetRelay.ERROR_KEY).apply();
             sendQueued();
             return;
         }
@@ -503,7 +503,7 @@ public final class MessageService extends Service {
                 PeerTransport direct = relayEnabled ? transport() : peers;
                 if (!relayEnabled && (direct == null || !direct.hasOpenChannel(message.recipient))) {
                     updatePeerStatus(message.recipient, InternetRelay.enabled(state)
-                            ? "Yeni P2P bağlantısı için numaranı doğrula"
+                            ? "Yeni P2P bağlantısı için numaranı kaydet"
                             : "Yeni P2P bağlantısı için HTTPS aktarımını aç");
                     continue;
                 }

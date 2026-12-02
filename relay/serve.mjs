@@ -46,7 +46,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const env = {
     RELAY_ACCESS_KEY:token,
     PHONE_DIRECTORY_KEY:process.env.PHONE_DIRECTORY_KEY,
-    TELEGRAM_GATEWAY_TOKEN:process.env.TELEGRAM_GATEWAY_TOKEN,
     DB:createDatabase(process.env.RELAY_DB ?? "./closecells-relay.sqlite")
   };
   const port = Number(process.env.RELAY_PORT ?? 8787);

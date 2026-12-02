@@ -24,17 +24,6 @@ CREATE TABLE IF NOT EXISTS phone_directory (
   display_name TEXT NOT NULL,
   discoverable INTEGER NOT NULL CHECK (discoverable IN (0, 1))
 );
-CREATE TABLE IF NOT EXISTS phone_challenges (
-  id TEXT PRIMARY KEY,
-  device TEXT NOT NULL UNIQUE,
-  number_key TEXT NOT NULL,
-  telegram_request TEXT NOT NULL,
-  encryption_key TEXT NOT NULL,
-  display_name TEXT NOT NULL,
-  expires INTEGER NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS phone_challenges_expiry ON phone_challenges(expires);
 CREATE TABLE IF NOT EXISTS phone_limits (
   bucket TEXT PRIMARY KEY,
   count INTEGER NOT NULL,

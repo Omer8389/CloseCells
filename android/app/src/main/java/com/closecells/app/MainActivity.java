@@ -68,7 +68,7 @@ public final class MainActivity extends Activity {
     private final SharedPreferences.OnSharedPreferenceChangeListener relayStatusListener = (prefs, key) -> {
         if (InternetRelay.URL_KEY.equals(key) || InternetRelay.ACCESS_KEY.equals(key)
                 || InternetRelay.ENABLED_KEY.equals(key)
-                || PhoneDirectory.VERIFIED_ORIGIN.equals(key)
+                || PhoneDirectory.REGISTERED_ORIGIN.equals(key)
                 || InternetRelay.LAST_SUCCESS_KEY.equals(key) || InternetRelay.ERROR_KEY.equals(key)) {
             updateRelayStatus();
         }
@@ -84,8 +84,8 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         state = getSharedPreferences("closecells", MODE_PRIVATE);
-        phoneBook = new PhoneBook(this, state, this::phoneBookChanged);
-        phoneContacts = new PhoneContacts(this, state, this::showChat, () -> {
+        phoneBook = new PhoneBook(this, state, this::phoneBookChanged, this::showChat);
+        phoneContacts = new PhoneContacts(this, state, phoneBook, () -> {
             updateSetupButton();
             phoneBook.refresh(false);
         });
@@ -222,7 +222,7 @@ public final class MainActivity extends Activity {
             if (result == RESULT_OK && data != null && data.getData() != null) importRelaySettings(data.getData());
             return;
         }
-        if (attachments.result(request, result, data)) return;
+        if (phoneContacts.result(request, result, data) || attachments.result(request, result, data)) return;
         if (request != OPEN_INVITATION || result != RESULT_OK || data == null || data.getData() == null) return;
         readInvitation(data.getData());
     }
@@ -360,10 +360,10 @@ public final class MainActivity extends Activity {
         boolean verified = PhoneDirectory.registered(state);
         boolean visible = !verified || !phoneBook.enabled();
         setupButton.setVisibility(visible ? View.VISIBLE : View.GONE);
-        setupButton.setText(verified ? "Rehberde CloseCells kullananları bul" : "Telefon numaranı doğrula");
+        setupButton.setText(verified ? "Rehberde CloseCells kullananları bul" : "Telefon numaranı kaydet");
         setupButton.setOnClickListener(view -> {
             if (PhoneDirectory.registered(state)) phoneBook.setup();
-            else withName(phoneContacts::showNumberSettings);
+            else phoneContacts.showNumberSettings();
         });
     }
 
@@ -441,24 +441,54 @@ public final class MainActivity extends Activity {
             divider.setBackgroundColor(Color.rgb(229, 235, 229));
             contacts.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
         }
-        if (people.isEmpty()) {
+        boolean hasPending = renderPendingContacts();
+        if (people.isEmpty() && !hasPending) {
             String message = !query.isEmpty() ? "Eşleşen kişi veya grup yok."
                     : filter.equals("Gruplar") ? "Henüz grup yok."
-                    : "Henüz kişi yok. ⋮ menüsünden numarayla kişi ekleyebilirsin.";
+                    : "Henüz kişi yok. ⋮ menüsünden Yeni kişi seçeneğini kullanabilirsin.";
             TextView empty = text(message, 14, MUTED);
             empty.setPadding(dp(2), dp(12), dp(2), dp(8));
             contacts.addView(empty);
         }
     }
 
+    private boolean renderPendingContacts() {
+        if (filter.equals("Gruplar")) return false;
+        String filterText = query.trim().toLowerCase(turkish);
+        boolean drawn = false;
+        for (java.util.Map.Entry<String, String> entry : phoneBook.pending().entrySet()) {
+            String number = entry.getKey();
+            String name = entry.getValue();
+            if (!name.toLowerCase(turkish).contains(filterText) && !number.contains(filterText)) continue;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(12), dp(8), dp(12), dp(8));
+            row.setBackground(ripple(Color.TRANSPARENT, 12));
+            row.setFocusable(true);
+            row.addView(text(name, 16, TEXT));
+            row.addView(text(number + " · CloseCells kaydı bekleniyor", 13, MUTED));
+            row.setOnClickListener(view -> phoneBook.refreshNumber(number));
+            row.setOnLongClickListener(view -> {
+                new AlertDialog.Builder(this).setTitle("Kişiyi sil")
+                        .setMessage(name)
+                        .setNegativeButton("Vazgeç", null)
+                        .setPositiveButton("Sil", (dialog, which) -> phoneBook.deletePending(number)).show();
+                return true;
+            });
+            contacts.addView(row);
+            drawn = true;
+        }
+        return drawn;
+    }
+
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add("Rehberden kişi bul").setOnMenuItemClickListener(item -> {
             if (PhoneDirectory.registered(state)) phoneBook.setup();
-            else withName(phoneContacts::showNumberSettings);
+            else phoneContacts.showNumberSettings();
             return true;
         });
-        menu.getMenu().add("Numarayla kişi ekle").setOnMenuItemClickListener(item -> {
+        menu.getMenu().add("Yeni kişi").setOnMenuItemClickListener(item -> {
             phoneContacts.showAddContact(); return true;
         });
         menu.getMenu().add("Davet ve eşleştirme").setOnMenuItemClickListener(item -> {
@@ -469,10 +499,10 @@ public final class MainActivity extends Activity {
         });
         menu.getMenu().add("Ayarlar").setOnMenuItemClickListener(item -> {
             new AlertDialog.Builder(this).setTitle("Ayarlar")
-                    .setItems(new String[]{"Görünen ad", "İnternet aktarımı", "Numaram ve Telegram"}, (dialog, choice) -> {
+                    .setItems(new String[]{"Görünen ad", "İnternet aktarımı", "CloseCells numaram"}, (dialog, choice) -> {
                         if (choice == 0) editName(() -> notice("Ayarlar", "Görünen ad kaydedildi."));
                         else if (choice == 1) editRelay();
-                        else withName(phoneContacts::showNumberSettings);
+                        else phoneContacts.showNumberSettings();
                     }).show();
             return true;
         });
@@ -489,7 +519,7 @@ public final class MainActivity extends Activity {
         if (!error.isEmpty()) return error;
         long last = state.getLong(InternetRelay.LAST_SUCCESS_KEY, 0);
         if (last == 0) return "HTTPS aktarıcısına bağlanılıyor…";
-        if (!InternetRelay.canSync(state)) return "HTTPS bağlı · Mesajlaşmak için numaranı doğrula";
+        if (!InternetRelay.canSync(state)) return "HTTPS bağlı · Mesajlaşmak için numaranı kaydet";
         if (settings) return "Aktarıcı bağlı · "
                 + android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(last));
         return "İnternet aktarımı bağlı";
