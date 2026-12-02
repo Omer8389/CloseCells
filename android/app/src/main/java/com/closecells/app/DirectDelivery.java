@@ -32,6 +32,14 @@ final class DirectDelivery {
         return false;
     }
 
+    boolean retryDirect(long now, BooleanSupplier sendDirect) {
+        if (sent && now < deadline) return false;
+        if (!sendDirect.getAsBoolean()) return false;
+        sent = true;
+        deadline = now + receiptWait;
+        return true;
+    }
+
     void progress(long now) {
         if (sent && !fallback) deadline = Math.max(deadline, now + receiptWait);
     }

@@ -1,5 +1,6 @@
 package com.closecells.app;
 
+import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
 
@@ -22,9 +23,18 @@ import javax.net.ssl.HttpsURLConnection;
 final class InternetRelay {
     static final String URL_KEY = "relay-url";
     static final String ACCESS_KEY = "relay-access";
+    static final String ENABLED_KEY = "relay-enabled";
     static final String DEFAULT_ORIGIN = "https://closecells-omer-mesaj-aktarimi.clayhoopoe4.chatgpt.site";
     static final String ERROR_KEY = "relay-last-error";
     static final String LAST_SUCCESS_KEY = "relay-last-success";
+
+    static boolean configured(SharedPreferences state) {
+        return !state.getString(URL_KEY, "").isEmpty() && !state.getString(ACCESS_KEY, "").isEmpty();
+    }
+
+    static boolean enabled(SharedPreferences state) {
+        return state.getBoolean(ENABLED_KEY, true) && configured(state);
+    }
 
     static String explain(Exception failure) {
         if (failure instanceof NetworkUnavailableException)

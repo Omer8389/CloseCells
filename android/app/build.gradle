@@ -7,11 +7,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.closecells.app.attachmenttest'
+        applicationId 'com.closecells.app.relaycontroltest'
         minSdk 26
         targetSdk 34
-        versionCode 18
-        versionName '0.18-test'
+        versionCode 19
+        versionName '0.19-test'
     }
 
     compileOptions {

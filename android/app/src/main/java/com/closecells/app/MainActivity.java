@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
     private TextView relaySettingsStatus;
     private final SharedPreferences.OnSharedPreferenceChangeListener relayStatusListener = (prefs, key) -> {
         if (InternetRelay.URL_KEY.equals(key) || InternetRelay.ACCESS_KEY.equals(key)
+                || InternetRelay.ENABLED_KEY.equals(key)
                 || InternetRelay.LAST_SUCCESS_KEY.equals(key) || InternetRelay.ERROR_KEY.equals(key)) {
             updateRelayStatus();
         }
@@ -433,8 +434,11 @@ public final class MainActivity extends Activity {
     private static final int PICK_RELAY_SETTINGS = 108;
 
     private String relayStatus(boolean settings) {
-        if (state.getString(InternetRelay.ACCESS_KEY, "").isEmpty()) {
+        if (!InternetRelay.configured(state)) {
             return settings ? "İki telefonda da aynı ayar dosyasını aç." : "İnternet aktarımını kur";
+        }
+        if (!InternetRelay.enabled(state)) {
+            return settings ? "HTTPS kapalı. Açık P2P bağlantıları çalışmaya devam eder." : "HTTPS aktarımı kapalı";
         }
         String error = state.getString(InternetRelay.ERROR_KEY, "");
         if (!error.isEmpty()) return error;
@@ -488,14 +492,18 @@ public final class MainActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(fields);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("İnternet aktarımı")
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("İnternet aktarımı")
                 .setView(scroll).setNegativeButton("Kapat", null)
-                .setNeutralButton("Devre dışı bırak", (d, w) -> {
-                    state.edit().remove(InternetRelay.URL_KEY).remove(InternetRelay.ACCESS_KEY)
-                            .remove(InternetRelay.LAST_SUCCESS_KEY).remove(InternetRelay.ERROR_KEY).apply();
-                    MessageService.sendQueued();
-                })
-                .setPositiveButton("Kaydet ve bağlan", null).create();
+                .setPositiveButton("Kaydet ve bağlan", null);
+        if (InternetRelay.configured(state)) {
+            boolean enabled = InternetRelay.enabled(state);
+            builder.setNeutralButton(enabled ? "HTTPS’i kapat" : "HTTPS’i aç", (d, w) -> {
+                state.edit().putBoolean(InternetRelay.ENABLED_KEY, !enabled)
+                        .remove(InternetRelay.LAST_SUCCESS_KEY).remove(InternetRelay.ERROR_KEY).apply();
+                MessageService.sendQueued();
+            });
+        }
+        AlertDialog dialog = builder.create();
         relaySettingsStatus = status;
         dialog.setOnDismissListener(unused -> {
             if (relaySettingsStatus == status) relaySettingsStatus = null;
@@ -528,7 +536,7 @@ public final class MainActivity extends Activity {
 
     private void saveRelaySettings(String origin, String token) {
         state.edit().putString(InternetRelay.URL_KEY, origin).putString(InternetRelay.ACCESS_KEY, token)
-                .remove(InternetRelay.LAST_SUCCESS_KEY)
+                .putBoolean(InternetRelay.ENABLED_KEY, true).remove(InternetRelay.LAST_SUCCESS_KEY)
                 .remove(InternetRelay.ERROR_KEY).apply();
         MessageService.sendQueued();
     }

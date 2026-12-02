@@ -31,7 +31,7 @@ final class PeerTransport implements AutoCloseable {
     private static final String CHANNEL = "closecells-messages";
     private static final int MAX_SESSIONS = 12;
     private static final int MAX_FRAME = 1200;
-    private static final long SESSION_LIFETIME = 5 * 60_000;
+    private static final long IDLE_BEFORE_EVICTION = 5 * 60_000;
     private static final long NEGOTIATION_LIFETIME = 30_000;
     private static final int MAX_CANDIDATES = 24;
     private static boolean initialized;
@@ -88,6 +88,11 @@ final class PeerTransport implements AutoCloseable {
         return false;
     }
 
+    boolean hasOpenChannel(String peer) {
+        Session session = sessions.get(peer);
+        return session != null && session.open();
+    }
+
     boolean sendExisting(String peer, String frame) {
         Session session = sessions.get(peer);
         if (session == null || !session.open()) return false;
@@ -96,7 +101,9 @@ final class PeerTransport implements AutoCloseable {
         if (bytes.length > (attachment ? AttachmentWire.DIRECT_FRAME : MAX_FRAME)) return false;
         try {
             if (attachment && session.channel.bufferedAmount() > 256 * 1024) return false;
-            return session.channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false));
+            if (!session.channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false))) return false;
+            session.lastActivity = SystemClock.elapsedRealtime();
+            return true;
         } catch (RuntimeException failure) {
             closeSession(session);
             return false;
@@ -204,7 +211,7 @@ final class PeerTransport implements AutoCloseable {
     }
 
     private Session newSession(String peer, String id, boolean offerer) {
-        if (sessions.size() >= MAX_SESSIONS) return null;
+        if (sessions.size() >= MAX_SESSIONS && !evictIdleSession()) return null;
         Session session = new Session(peer, id, offerer);
         try {
             PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(Arrays.asList(
@@ -228,9 +235,6 @@ final class PeerTransport implements AutoCloseable {
                     fail(session, session.timeoutStatus());
                 }
             }, NEGOTIATION_LIFETIME);
-            handler.postDelayed(() -> {
-                if (active(session)) fail(session, "P2P bağlantısı yeniden kurulacak");
-            }, SESSION_LIFETIME);
             return session;
         } catch (RuntimeException unavailable) {
             cooldown.put(peer, SystemClock.elapsedRealtime() + DirectDelivery.CONNECT_MS);
@@ -272,6 +276,31 @@ final class PeerTransport implements AutoCloseable {
         if (!active(session)) return;
         listener.status(session.peer, reason);
         closeSession(session);
+    }
+
+    private boolean evictIdleSession() {
+        long cutoff = SystemClock.elapsedRealtime() - IDLE_BEFORE_EVICTION;
+        Session oldest = null;
+        for (Session session : sessions.values()) {
+            if (session.open() && session.lastActivity <= cutoff
+                    && (oldest == null || session.lastActivity < oldest.lastActivity)) {
+                oldest = session;
+            }
+        }
+        if (oldest == null) return false;
+        fail(oldest, "Boştaki P2P bağlantısı kapandı");
+        return true;
+    }
+
+    void pauseSignaling() {
+        for (Session session : new ArrayList<>(sessions.values())) {
+            if (!session.open()) {
+                fail(session, "Yeni P2P bağlantısı için HTTPS aktarımını aç");
+                cooldown.remove(session.peer);
+            }
+        }
+        assemblies.clear();
+        earlyCandidates.clear();
     }
 
     void reset() {
@@ -337,6 +366,7 @@ final class PeerTransport implements AutoCloseable {
         boolean remoteReady;
         int sentCandidates;
         int receivedCandidates;
+        long lastActivity = SystemClock.elapsedRealtime();
 
         Session(String peer, String id, boolean offerer) {
             this.peer = peer;
@@ -409,7 +439,10 @@ final class PeerTransport implements AutoCloseable {
                     buffer.data.get(bytes);
                     String frame = new String(bytes, StandardCharsets.US_ASCII);
                     if (bytes.length <= MAX_FRAME || frame.startsWith(AttachmentWire.PREFIX)) {
-                        dispatch(Session.this, () -> listener.received(peer, frame));
+                        dispatch(Session.this, () -> {
+                            lastActivity = SystemClock.elapsedRealtime();
+                            listener.received(peer, frame);
+                        });
                     }
                 }
             });

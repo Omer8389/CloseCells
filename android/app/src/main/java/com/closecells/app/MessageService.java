@@ -59,6 +59,7 @@ public final class MessageService extends Service {
     private long attachmentTraffic;
     private Network defaultNetwork;
     private boolean directUnavailable;
+    private boolean usedRelay;
     private final Runnable relayPoll = this::pollRelay;
     private final java.util.concurrent.ExecutorService relayWorker =
             java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -111,7 +112,7 @@ public final class MessageService extends Service {
             }
 
             @Override public void relay(String person, String frame) {
-                if (attachmentQueue.size() >= 96) return;
+                if (!InternetRelay.enabled(state) || attachmentQueue.size() >= 96) return;
                 String key = java.util.UUID.randomUUID().toString();
                 attachmentQueue.put(key, new SignalFrame(person, frame, SystemClock.elapsedRealtime() + 30_000));
                 requestRelay();
@@ -224,10 +225,10 @@ public final class MessageService extends Service {
     private void pollRelay() {
         String origin = state.getString(InternetRelay.URL_KEY, "");
         String access = state.getString(InternetRelay.ACCESS_KEY, "");
-        if (origin.isEmpty() || access.isEmpty()) {
+        if (!InternetRelay.enabled(state)) {
             signalQueue.clear();
             attachmentQueue.clear();
-            if (peers != null) peers.reset();
+            if (peers != null) peers.pauseSignaling();
             return;
         }
         if (relayBusy) {
@@ -331,7 +332,7 @@ public final class MessageService extends Service {
             Set<String> sentSignals) {
         if (running != this) return;
         relayBusy = false;
-        if (!origin.equals(state.getString(InternetRelay.URL_KEY, ""))
+        if (!InternetRelay.enabled(state) || !origin.equals(state.getString(InternetRelay.URL_KEY, ""))
                 || !access.equals(state.getString(InternetRelay.ACCESS_KEY, ""))) {
             relayReceived.clear();
             requestRelay();
@@ -412,7 +413,8 @@ public final class MessageService extends Service {
 
     private boolean queueSignal(String peer, List<String> parts) {
         String encoded = state.getString("encryption." + peer, "");
-        if (encoded.isEmpty() || !state.contains("contact." + peer) || signalQueue.size() + parts.size() > 96) {
+        if (!InternetRelay.enabled(state) || encoded.isEmpty() || !state.contains("contact." + peer)
+                || signalQueue.size() + parts.size() > 96) {
             return false;
         }
         try {
@@ -434,8 +436,11 @@ public final class MessageService extends Service {
     }
 
     private void attemptDirect() {
-        if (state.getString(InternetRelay.URL_KEY, "").isEmpty()
-                || state.getString(InternetRelay.ACCESS_KEY, "").isEmpty()) return;
+        boolean relayEnabled = InternetRelay.enabled(state);
+        if (usedRelay != relayEnabled) {
+            usedRelay = relayEnabled;
+            attempts.clear();
+        }
         Map<String, ?> all = state.getAll();
         attempts.keySet().removeIf(id -> !all.containsKey(OUTBOX + id));
         long now = System.currentTimeMillis();
@@ -454,13 +459,25 @@ public final class MessageService extends Service {
                     attempts.remove(message.id);
                     continue;
                 }
-                PeerTransport direct = transport();
+                PeerTransport direct = relayEnabled ? transport() : peers;
+                if (!relayEnabled && (direct == null || !direct.hasOpenChannel(message.recipient))) {
+                    updatePeerStatus(message.recipient, "Yeni P2P bağlantısı için HTTPS aktarımını aç");
+                    continue;
+                }
                 if (direct == null) {
                     updatePeerStatus(message.recipient, "P2P başlatılamadı · HTTPS devrede");
                     break;
                 }
-                DirectDelivery attempt = attempts.computeIfAbsent(message.id, id -> state.contains(AttachmentTransfer.OUT + id) ? new DirectDelivery(elapsed, 18_000)
-                                : new DirectDelivery(elapsed));
+                DirectDelivery attempt = attempts.computeIfAbsent(message.id,
+                        id -> state.contains(AttachmentTransfer.OUT + id)
+                                ? new DirectDelivery(elapsed, 18_000) : new DirectDelivery(elapsed));
+                if (!relayEnabled) {
+                    if (attempt.retryDirect(elapsed, () -> direct.sendExisting(message.recipient, frame))) {
+                        updatePeerStatus(message.recipient, "P2P bağlı");
+                    }
+                    waiting = true;
+                    continue;
+                }
                 if (attempt.usesRelay()) continue;
                 if (attempt.update(elapsed, () -> direct.sendOrConnect(message.recipient, frame, true))) {
                     fallback = true;
