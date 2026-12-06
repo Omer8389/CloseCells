@@ -1,0 +1,18 @@
+{
+  "name": "closecells-ios-preview",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild web/app.mjs --bundle --platform=browser --target=safari15 --legal-comments=linked --outfile=ios/App/Web/app.js",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.0",
+    "node-forge": "1.4.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

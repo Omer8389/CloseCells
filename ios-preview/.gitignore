@@ -1,0 +1,5 @@
+node_modules/
+.DS_Store
+xcuserdata/
+ios/App/Web/app.js
+ios/App/Web/app.js.LEGAL.txt

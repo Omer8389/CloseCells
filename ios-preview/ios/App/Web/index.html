@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; base-uri 'none'; form-action 'none'">
+<title>CloseCells</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<header class="bar"><h1>CloseCells</h1><button id="settings" type="button">Ayarlar</button></header>
+<main>
+  <p id="status" role="status">CloseCells hazırlanıyor…</p>
+  <section id="home" aria-label="Sohbetler">
+    <div class="actions"><button id="invite" type="button">Davet paylaş</button><button id="open" type="button">Dosya aç</button></div>
+    <ul id="people"></ul>
+  </section>
+  <section id="chat" aria-label="Sohbet" hidden>
+    <div class="chat-head"><button id="back" type="button">‹ Sohbetler</button><h2 id="peer"></h2></div>
+    <ol id="messages" aria-live="polite"></ol>
+    <form id="send"><label class="sr-only" for="text">Mesaj</label><input id="text" autocomplete="off" maxlength="160" placeholder="Mesaj yaz"><button>Gönder</button></form>
+  </section>
+  <section id="setup" aria-label="Ayarlar" hidden>
+    <form id="configure">
+      <label>Görünen ad<input id="name" autocomplete="nickname" maxlength="40" required></label>
+      <label>HTTPS servis adresi<input id="origin" type="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://…" required></label>
+      <label>Aile erişim anahtarı<input id="access" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off"></label>
+      <p id="code"></p>
+      <div class="actions"><button>Kaydet</button><button id="closeSettings" type="button">Kapat</button></div>
+    </form>
+  </section>
+</main>
+<div id="review" class="modal" role="dialog" aria-modal="true" aria-labelledby="reviewTitle" hidden><section>
+  <h2 id="reviewTitle"></h2><p id="reviewText"></p>
+  <div class="actions"><button id="reviewCancel" type="button">Vazgeç</button><button id="reviewAccept" type="button"></button></div>
+</section></div>
+</body>
+</html>

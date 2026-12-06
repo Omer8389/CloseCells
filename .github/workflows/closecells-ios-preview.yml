@@ -1,0 +1,52 @@
+name: CloseCells iPhone Xcode build
+
+on:
+  push:
+    branches: [ios/preview]
+    paths:
+      - ios-preview/**
+      - .github/workflows/closecells-ios-preview.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-device-build:
+    name: Compile for iPhone (unsigned)
+    runs-on: macos-26
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ios-preview
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Bundle the client and test the message protocol
+        run: |
+          node --version
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
+      - name: Build iPhone application with Xcode
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/CloseCells.xcodeproj -target CloseCells \
+            -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/closecells-ios" build
+      - name: Verify the app bundle
+        run: |
+          app="$RUNNER_TEMP/closecells-ios/CloseCells.app"
+          test -s "$app/CloseCells"
+          test -s "$app/Web/app.js"
+          test "$(plutil -extract MinimumOSVersion raw -o - "$app/Info.plist")" = 15.0
+          xcrun lipo -verify_arch arm64 "$app/CloseCells"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/CloseCells-iPhone-unsigned.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CloseCells-iPhone-unsigned
+          path: ${{ runner.temp }}/CloseCells-iPhone-unsigned.zip
+          if-no-files-found: error
+          retention-days: 7
