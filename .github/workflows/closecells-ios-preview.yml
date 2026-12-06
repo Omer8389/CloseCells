@@ -42,7 +42,7 @@ jobs:
           test -s "$app/CloseCells"
           test -s "$app/Web/app.js"
           test "$(plutil -extract MinimumOSVersion raw -o - "$app/Info.plist")" = 15.0
-          xcrun lipo -verify_arch arm64 "$app/CloseCells"
+          xcrun lipo -archs "$app/CloseCells" | grep -qw arm64
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/CloseCells-iPhone-unsigned.zip"
       - uses: actions/upload-artifact@v4
         with:
