@@ -1,0 +1,67 @@
+name: CloseCells Android 8 imzalı APK denemesi
+
+on:
+  push:
+    branches: ['verify/android-api26']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  android-8:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: CloseCells-Android-signing-input
+          github-token: ${{ github.token }}
+          run-id: 47771673212
+          path: ${{ runner.temp }}/closecells-android
+      - name: Reconstruct and verify the signed APK
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/closecells-android"
+          python3 - "$stage" <<'PY'
+          import base64, gzip, hashlib, json, sys
+          from pathlib import Path
+          
+          stage = Path(sys.argv[1])
+          meta = json.loads(Path('.github/releases/android-0.61.json').read_text())
+          source = (stage / 'CloseCells-unsigned.apk').read_bytes()
+          assert hashlib.sha256(source).hexdigest() == meta['unsigned_sha256']
+          prefix = meta['copy_prefix_bytes']
+          assert isinstance(prefix, int) and 0 < prefix <= len(source)
+          tail = gzip.decompress(base64.b64decode(meta['signed_tail_base64_gzip'], validate=True))
+          apk = source[:prefix] + tail
+          digest = hashlib.sha256(apk).hexdigest()
+          assert digest == meta['apk_sha256']
+          (stage / 'CloseCells.apk').write_bytes(apk)
+          (stage / 'CloseCells.apk.sha256').write_text(f'{digest}  CloseCells.apk\n')
+          PY
+          java -jar "$stage/apksigner.jar" verify --min-sdk-version 26 --verbose --print-certs "$stage/CloseCells.apk" | tee "$stage/certificate.txt"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 81b8200e08a323a5b044731784901c24e9738d503e6486c3c32c1531747239ce' "$stage/certificate.txt"
+          grep -Fx "sdkVersion:'26'" "$stage/apk-info.txt"
+          grep -F "package: name='com.closecells.app.directcontacttest' versionCode='62' versionName='0.61'" "$stage/apk-info.txt"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-closecells-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 26
+          target: default
+          arch: x86
+          profile: pixel_2
+          disable-animations: true
+          emulator-boot-timeout: 150
+          emulator-options: -no-window -gpu software -feature -Vulkan -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: timeout 90 bash android/tests/download-qr-adb.sh "$RUNNER_TEMP/closecells-android/CloseCells.apk"
