@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+apk="${1:?Pass the signed APK to test}"
 package=com.closecells.app.directcontacttest
 "$ANDROID_HOME/emulator/emulator" -avd closecells-26 -no-window -no-audio \
     -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
@@ -12,7 +13,6 @@ timeout 300 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null
 }
 adb shell input keyevent 82
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 26
-apk=android/app/build/outputs/apk/debug/app-debug.apk
 adb install -g "$apk"
 adb shell am start -W -n "$package/com.closecells.app.MainActivity"
 

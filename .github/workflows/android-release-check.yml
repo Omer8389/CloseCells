@@ -27,10 +27,11 @@ jobs:
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - name: Build APKs and run protocol tests
+      - name: Build APK and run protocol tests
         run: |
           node --test relay/relay.test.mjs
-          gradle -p android --no-daemon testDebugUnitTest assembleDebug assembleRelease
+          gradle -p android --no-daemon --stacktrace --max-workers=2 \
+            '-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g' testDebugUnitTest assembleRelease
       - name: Prepare APK for local signing
         run: |
           stage="$RUNNER_TEMP/closecells-apk"
@@ -53,4 +54,11 @@ jobs:
           sdkmanager 'emulator' 'system-images;android-26;google_apis;x86'
           printf 'no\n' | avdmanager create avd --force --name closecells-26 --package 'system-images;android-26;google_apis;x86'
       - name: Open download QR on Android 8.0
-        run: bash android/tests/download-qr-smoke.sh
+        run: |
+          stage="$RUNNER_TEMP/closecells-apk"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/android-emulator-only.p12" -storetype PKCS12 \
+            -storepass emulator-only -alias emulator -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=CloseCells CI'
+          java -jar "$stage/apksigner.jar" sign --ks "$RUNNER_TEMP/android-emulator-only.p12" \
+            --ks-pass pass:emulator-only --v1-signing-enabled false --v4-signing-enabled false \
+            --out "$RUNNER_TEMP/closecells-emulator.apk" "$stage/CloseCells-unsigned.apk"
+          bash android/tests/download-qr-smoke.sh "$RUNNER_TEMP/closecells-emulator.apk"
