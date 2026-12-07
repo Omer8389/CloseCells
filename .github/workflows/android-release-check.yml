@@ -24,13 +24,29 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+          cache-read-only: false
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - name: Build APK and run protocol tests
         run: |
           node --test relay/relay.test.mjs
-          gradle -p android --no-daemon --stacktrace --max-workers=2 \
+          cat > "$RUNNER_TEMP/maven-central-mirror.gradle" <<'GRADLE'
+          gradle.beforeSettings { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.maven {
+                      name = 'GoogleMavenCentralMirror'
+                      url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+                      content {
+                          excludeGroupByRegex('com[.]android([.].*)?')
+                          excludeGroupByRegex('androidx[.].*')
+                          excludeGroupByRegex('com[.]google[.]android[.].*')
+                      }
+                  }
+              }
+          }
+          GRADLE
+          gradle -p android --init-script "$RUNNER_TEMP/maven-central-mirror.gradle" --no-daemon --stacktrace --max-workers=2 \
             '-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g' testDebugUnitTest assembleRelease
       - name: Prepare APK for local signing
         run: |
