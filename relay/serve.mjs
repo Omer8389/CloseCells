@@ -43,7 +43,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!/^[A-Za-z0-9_-]{24,128}$/.test(token)) {
     throw new Error("Set RELAY_ACCESS_KEY to a random access key of at least 24 characters.");
   }
-  const env = {RELAY_ACCESS_KEY:token, DB:createDatabase(process.env.RELAY_DB ?? "./closecells-relay.sqlite")};
+  const env = {
+    RELAY_ACCESS_KEY:token,
+    PHONE_DIRECTORY_KEY:process.env.PHONE_DIRECTORY_KEY,
+    DB:createDatabase(process.env.RELAY_DB ?? "./closecells-relay.sqlite")
+  };
   const port = Number(process.env.RELAY_PORT ?? 8787);
   createServer(async (incoming, outgoing) => {
     try {

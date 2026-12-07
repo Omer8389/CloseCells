@@ -15,4 +15,19 @@ Worker barındırması için `worker.mjs` kullanılır. D1 bağlaması `DB` adı
 
 Yerel protokol testlerini çalıştırmak için `node --test relay/relay.test.mjs`.
 
-İlk davet eşleştirmesi mevcut yerel Wi‑Fi yöntemini kullanır. Eşleştirmeden sonra Wi‑Fi’ı kapatıp iki farklı mobil bağlantıyla sınayın.
+Davet eşleştirmesi için uygulamanın **Davet ve eşleştirme** menüsü kullanılabilir.
+
+## 0.22 Telefon numarası kaydı ve kişi eşleştirme
+
+CloseCells ilk açılışta varsayılan HTTPS aktarıcısına bağlanır. Cihaz, uygulamada kaydedilen numarayı kendi imzalama anahtarıyla eşleştirerek aile anahtarı olmadan iletişim kurabilir. Açık cihaz ve şifreleme anahtarları karşılıklı sohbet için kullanılır. Aktarıcı, aile anahtarı kullanmayan cihazlar arasındaki gönderimi numara eşleştirmesi yapılan kişilere sınırlar.
+
+1. `openssl rand -hex 32` ile aktarıcıya özel bir anahtar oluştur ve sunucuda `PHONE_DIRECTORY_KEY` olarak ayarla. Mevcut bir aktarıcıyı güncellerken aynı dizin anahtarını kullan. Anahtar değişirse önceki numara kayıtları bulunamaz.
+2. Node sunucusunu yeni dosyalarla yeniden başlat. Var olan SQLite dosyası korunur. Cloudflare Worker için güncel `schema.sql` dosyasını aynı D1 veritabanına uygula ve `worker.mjs` ile `phone.mjs` dosyalarını dağıt.
+3. İki telefonda **CloseCells numaram** bölümünden ülke kodlu kendi numaranı ve görünen adını kaydet. Bulunma seçeneği açıkken numarayı bilen kayıtlı kullanıcılar doğrudan mesaj başlatabilir.
+4. **Yeni kişi** ekranında ülke koduyla numara ve yerel isim yazabilir veya **Rehberden seç** ile bir kişiyi içeri alabilirsin. Uygulama sadece seçilen veya elle kaydedilen numarayı sorgular. Bir numara henüz kayıtlı değilse yerel kişi listesinde bekler.
+
+Telefon hattı sahipliği dışarıdan doğrulanmaz. Sunucu numarayı ilk kaydeden cihaz anahtarına bağlar ve başka bir anahtarın bu kaydı devralmasına izin vermez. Numaralar sunucuda anahtarlı özet olarak saklanır. Kişi için rehberde veya elle yazılan yerel isim yalnızca telefondadır. HTTPS sorgularının gövdeleri sunucu günlüklerine yazılmamalıdır.
+
+## 0.24 Numara kaydını kaldırma
+
+Kaldırmadan önce **Ayarlar → CloseCells numaram → Kaydı kaldır** işlemini tamamla. HTTPS sunucusu isteği kayıtlı cihazın imzasıyla doğrular ve numara eşleştirmesini kaldırır. İşlem tamamlandığında uygulama onay gösterir. Telefonda saklanan sohbet geçmişi bu işlemden etkilenmez.

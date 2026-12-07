@@ -1,6 +1,7 @@
 package com.closecells.app;
 
 import org.junit.Test;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -20,6 +21,22 @@ public final class RelaySettingsTest {
         RelaySettings restored = read(original.asText());
         assertEquals("https://relay.example:8443", restored.origin);
         assertEquals(KEY, restored.accessKey);
+    }
+
+    @Test
+    public void distinguishesSharedSettingsFromInvitationsWithoutConsumingInput() throws Exception {
+        RelaySettings original = new RelaySettings("https://relay.example", KEY);
+        try (BufferedInputStream settings = new BufferedInputStream(
+                new ByteArrayInputStream(original.asText().getBytes(StandardCharsets.UTF_8)))) {
+            assertTrue(RelaySettings.hasHeader(settings));
+            assertEquals(KEY, RelaySettings.read(settings).accessKey);
+        }
+
+        byte[] invitation = "CloseCells/Invite/1\nexample".getBytes(StandardCharsets.UTF_8);
+        try (BufferedInputStream invite = new BufferedInputStream(new ByteArrayInputStream(invitation))) {
+            assertFalse(RelaySettings.hasHeader(invite));
+            assertArrayEquals(invitation, invite.readAllBytes());
+        }
     }
 
     @Test

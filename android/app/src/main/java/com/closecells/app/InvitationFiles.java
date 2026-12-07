@@ -20,9 +20,10 @@ import java.util.UUID;
 
 public final class InvitationFiles extends ContentProvider {
     static final String MIME = "application/octet-stream";
-    static final String SETTINGS = "CloseCells-Internet-Ayarlari.txt";
+    private static final String SETTINGS = "CloseCells-Internet-Ayarlari.closecells";
+    private static final String LEGACY_SETTINGS = "CloseCells-Internet-Ayarlari.txt";
     private static final String MAGIC = "CloseCells/Invite/1\n";
-    private static final int MAX_FILE = 2080;
+    private static final int MAX_FILE = DirectInvite.MAX_WIRE + 32;
 
     static Uri create(Context context, String payload, String name) throws IOException {
         return write(context, MAGIC + payload, name);
@@ -63,7 +64,8 @@ public final class InvitationFiles extends ContentProvider {
         String data = new String(output.toByteArray(), StandardCharsets.US_ASCII);
         if (!data.startsWith(MAGIC)) throw new IOException("Bu dosya CloseCells daveti değil.");
         String payload = data.substring(MAGIC.length()).trim();
-        if (!payload.startsWith(PairingLink.PREFIX) && !payload.startsWith(InviteReceipt.ACK)) {
+        if (!payload.startsWith(DirectInvite.PREFIX) && !payload.startsWith(PairingLink.PREFIX)
+                && !payload.startsWith(InviteReceipt.ACK)) {
             throw new IOException("Bu dosya CloseCells daveti değil.");
         }
         return payload;
@@ -76,7 +78,8 @@ public final class InvitationFiles extends ContentProvider {
         String id = uri.getPathSegments().get(0);
         String name = uri.getPathSegments().get(1);
         if (!id.matches("[a-f0-9-]{36}")
-                || !(SETTINGS.equals(name) || name.matches("CloseCells-(Davet|Kabul|Onay)\\.closecells"))) {
+                || !(SETTINGS.equals(name) || LEGACY_SETTINGS.equals(name)
+                || name.matches("CloseCells-(Davet|Kabul|Onay|P2P-Davet|P2P-Yanit)\\.closecells"))) {
             throw new FileNotFoundException();
         }
         File result = new File(new File(new File(getContext().getCacheDir(), "invitations"), id), name);
@@ -85,7 +88,7 @@ public final class InvitationFiles extends ContentProvider {
     }
 
     @Override public String getType(Uri uri) {
-        return SETTINGS.equals(uri.getLastPathSegment()) ? "text/plain" : MIME;
+        return LEGACY_SETTINGS.equals(uri.getLastPathSegment()) ? "text/plain" : MIME;
     }
 
     @Override public Cursor query(Uri uri, String[] projection, String selection,

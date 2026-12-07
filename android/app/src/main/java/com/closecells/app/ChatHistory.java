@@ -5,6 +5,10 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
 final class ChatHistory {
     static final String PREFIX = "chat.";
 
@@ -18,15 +22,40 @@ final class ChatHistory {
         }
     }
 
+    record Row(int originalIndex, JSONObject message) {}
+
+    static List<Row> chronological(JSONArray messages) {
+        List<Row> rows = new ArrayList<>();
+        for (int index = 0; index < messages.length(); index++) {
+            JSONObject message = messages.optJSONObject(index);
+            if (message != null) rows.add(new Row(index, message));
+        }
+        rows.sort(Comparator.comparingLong(row -> Math.max(0, row.message().optLong("time"))));
+        return rows;
+    }
+
     static SharedPreferences.Editor append(SharedPreferences state, SharedPreferences.Editor editor, String person,
                                                 String message, boolean outgoing, MessageLink link) throws JSONException {
+        return append(state, editor, person, message, outgoing, link, null);
+    }
+
+    static SharedPreferences.Editor append(SharedPreferences state, SharedPreferences.Editor editor, String person,
+                                            String message, boolean outgoing, MessageLink link, String content)
+            throws JSONException {
+        return append(state, editor, person, message, outgoing, link.id, link.createdAt, content, null);
+    }
+
+    static SharedPreferences.Editor append(SharedPreferences state, SharedPreferences.Editor editor, String person,
+                                            String message, boolean outgoing, String id, long time,
+                                            String content, String senderName) throws JSONException {
         JSONArray existing = read(state, person);
         JSONArray limited = new JSONArray();
         for (int i = Math.max(0, existing.length() - 49); i < existing.length(); i++) {
             limited.put(existing.get(i));
         }
         limited.put(new JSONObject().put("text", message).put("outgoing", outgoing)
-                .put("id", link.id).put("time", link.createdAt).put("delivered", !outgoing));
+                .put("id", id).put("time", time).put("delivered", !outgoing).put("content", content)
+                .put("senderName", senderName));
         return editor.putString(PREFIX + person, limited.toString());
     }
 

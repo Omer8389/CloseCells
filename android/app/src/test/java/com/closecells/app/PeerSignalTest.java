@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.spec.ECGenParameterSpec;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.UUID;
 
 import static org.junit.Assert.*;
@@ -47,6 +49,51 @@ public final class PeerSignalTest {
         assertEquals("candidate:6 1 udp 50 1.1.1.1 43215 typ srflx", decoded.sdp);
         assertThrows(IOException.class, () -> PeerSignal.Candidate.read(lateCandidate.replace("1.1.1.1", "fd00::1")));
         assertThrows(IOException.class, () -> PeerSignal.Candidate.read(lateCandidate.replace("typ srflx", "typ relay")));
+    }
+
+    @Test public void aMobileResponderCanApplyOfferCandidatesAfterPreparingItsAnswer() throws Exception {
+        String offer = WHOLE + "a=mid:0\r\n"
+                + "a=candidate:6 1 tcp 60 2606:4700::1001 54321 typ host tcptype passive\r\n";
+        assertFalse(PeerSignal.hasCandidates(PeerSignal.initialSdp(offer)));
+        java.util.List<PeerSignal.Candidate> candidates = PeerSignal.manualOfferCandidates(offer);
+        assertEquals(3, candidates.size());
+        assertEquals("0", candidates.get(1).mid);
+        assertTrue(candidates.get(1).sdp.endsWith("typ srflx raddr 0.0.0.0 rport 9"));
+        assertTrue(candidates.get(2).sdp.endsWith("typ host tcptype passive"));
+        assertTrue(PeerSignal.manualOfferCandidates(PeerSignal.initialSdp(offer)).isEmpty());
+    }
+
+    @Test public void mobileInvitationCombinesLocalDescriptionAndGatheringCallbacks() throws Exception {
+        String ipv4 = "candidate:5 1 udp 50 1.1.1.1 43215 typ srflx raddr 192.168.1.3 rport 43210";
+        String ipv6 = "candidate:6 1 udp 60 2606:4700::1001 54321 typ srflx raddr fd00::1 rport 43210";
+        LinkedHashSet<String> gathered = new LinkedHashSet<>();
+        gathered.add(PeerSignal.directInternetCandidate(ipv4));
+        gathered.add(PeerSignal.directInternetCandidate(ipv6));
+        assertNull(PeerSignal.directInternetCandidate("candidate:7 1 udp 60 100.64.1.3 54321 typ host"));
+        assertNull(PeerSignal.directInternetCandidate("candidate:8 1 udp 60 1.1.1.1 54321 typ relay"));
+
+        String sdp = PeerSignal.manualSdp(WHOLE.replace("m=application 9 ", "m=application 43210 "),
+                true, gathered);
+        assertTrue(sdp.contains("m=application 9 UDP/DTLS/SCTP"));
+        assertTrue(sdp.contains("c=IN IP4 0.0.0.0"));
+        String maskedIpv4 = "candidate:5 1 udp 50 1.1.1.1 43215 typ srflx raddr 0.0.0.0 rport 9";
+        assertTrue(sdp.contains(maskedIpv4));
+        assertEquals(sdp.indexOf(maskedIpv4), sdp.lastIndexOf(maskedIpv4));
+        assertTrue(sdp.contains("2606:4700::1001 54321 typ srflx raddr :: rport 9"));
+        assertFalse(sdp.contains("192.168.1.3"));
+        assertFalse(sdp.contains("fd00::1"));
+        assertEquals(sdp, PeerSignal.manualSdp(sdp));
+    }
+
+    @Test public void wifiInvitationKeepsPublicCandidateMissingFromLocalDescription() throws Exception {
+        String snapshot = WHOLE.replaceAll("(?m)^a=candidate:5[^\\r\\n]*\\r\\n", "");
+        assertTrue(PeerSignal.directSummary(PeerSignal.manualSdp(snapshot)).startsWith("UDP IPv4 0"));
+        String discovered = PeerSignal.directInternetCandidate(
+                "candidate:5 1 udp 50 1.1.1.1 43215 typ srflx raddr 192.168.1.3 rport 43210");
+        String merged = PeerSignal.manualSdp(snapshot, false, Collections.singleton(discovered));
+        assertTrue(PeerSignal.directSummary(merged).startsWith("UDP IPv4 1 · IPv6 0 · Yerel 1"));
+        assertTrue(merged.contains("typ srflx raddr 0.0.0.0 rport 9"));
+        assertEquals(merged, PeerSignal.manualSdp(merged));
     }
 
     @Test public void signalChunksFitEncryptedMailboxesAndReassemble() throws Exception {

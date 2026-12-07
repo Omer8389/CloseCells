@@ -1,4 +1,7 @@
+import {addPhoneCards, directoryEnabled, hasPhoneIdentity, phoneRequest, restrictPhoneOutbox} from "./phone.mjs";
+
 const API = "/v1/sync";
+const PHONE_API = "/v1/phone";
 const WINDOW = 120_000;
 const TTL = 86_400_000;
 const MAX_ITEMS = 20;
@@ -36,14 +39,14 @@ function rawSignature(der) {
   return raw;
 }
 
-async function authenticate(request, body) {
+async function authenticate(request, body, domain) {
   const encoded = request.headers.get("x-closecells-key") ?? "";
   const signature = request.headers.get("x-closecells-signature") ?? "";
   if (encoded.length > 160 || signature.length > 100) throw new Error("credentials");
   const der = decode(encoded);
   const key = await crypto.subtle.importKey("spki", der, {name:"ECDSA",namedCurve:"P-256"}, false, ["verify"]);
   if (!await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"}, key,
-      rawSignature(decode(signature)), encoder.encode("CloseCells relay v1\n" + body))) {
+      rawSignature(decode(signature)), encoder.encode(domain + "\n" + body))) {
     throw new Error("credentials");
   }
   return encode(new Uint8Array(await crypto.subtle.digest("SHA-256", der)));
@@ -92,34 +95,46 @@ export default {
   async fetch(request, env) {
     const route = new URL(request.url).pathname;
     if (request.method === "GET" && route === "/health") return reply({ok:true});
-    if (request.method !== "POST" || route !== API) return reply({error:"not_found"}, 404);
+    if (request.method !== "POST" || (route !== API && route !== PHONE_API))
+      return reply({error:"not_found"}, 404);
+    const phone = route === PHONE_API;
     const token = request.headers.get("authorization") ?? "";
     if (typeof env.RELAY_ACCESS_KEY !== "string" || env.RELAY_ACCESS_KEY.length < 24)
       return reply({error:"unconfigured"}, 503);
-    if (!sameSecret(token, "Bearer " + env.RELAY_ACCESS_KEY)) return reply({error:"unauthorized"}, 401);
+    const familyAccess = sameSecret(token, "Bearer " + env.RELAY_ACCESS_KEY);
+    if (!familyAccess && (token !== "" || !directoryEnabled(env))) return reply({error:"unauthorized"}, 401);
 
     let body, input, sender;
     try {
       body = await boundedBody(request);
       input = JSON.parse(body);
-      sender = await authenticate(request, body);
+      sender = await authenticate(request, body, phone ? "CloseCells phone v1" : "CloseCells relay v1");
     } catch {
       return reply({error:"invalid_request"}, 400);
     }
     const now = Date.now();
     const {time, nonce, outgoing, received} = input ?? {};
     if (!Number.isSafeInteger(time) || Math.abs(now - time) > WINDOW || typeof nonce !== "string"
-        || !MESSAGE.test(nonce) || !Array.isArray(outgoing) || outgoing.length > MAX_ITEMS
+        || !MESSAGE.test(nonce)) return reply({error:"invalid_request"}, 400);
+    if (!phone && (!Array.isArray(outgoing) || outgoing.length > MAX_ITEMS
         || !Array.isArray(received) || received.length > MAX_ITEMS
         || !outgoing.every(x => valid(x) && x.to !== sender)
         || !received.every(x => x && typeof x.from === "string" && ID.test(x.from)
-          && typeof x.id === "string" && MESSAGE.test(x.id))) return reply({error:"invalid_packet"}, 400);
+          && typeof x.id === "string" && MESSAGE.test(x.id)))) return reply({error:"invalid_packet"}, 400);
 
     const db = env.DB;
     try {
+      if (!familyAccess && !phone && !await hasPhoneIdentity(env, sender))
+        return reply({error:"phone_registration_required"}, 403);
       const replay = await db.prepare("INSERT OR IGNORE INTO used_nonce(device, nonce, expiry) VALUES (?, ?, ?)")
         .bind(sender, nonce, now + 2 * WINDOW).run();
       if (replay.meta.changes !== 1) return reply({error:"duplicate_request"}, 409);
+      if (phone) {
+        await db.prepare("DELETE FROM used_nonce WHERE expiry <= ?").bind(now).run();
+        const outcome = await phoneRequest(env, {id:sender, signing:request.headers.get("x-closecells-key")}, input, now);
+        return reply(outcome.data, outcome.status);
+      }
+      const allowed = familyAccess ? outgoing : await restrictPhoneOutbox(env, sender, outgoing);
       const operations = [
         db.prepare("DELETE FROM used_nonce WHERE expiry <= ?").bind(now),
         db.prepare("DELETE FROM mailbox WHERE expiry <= ?").bind(now)
@@ -128,7 +143,7 @@ export default {
         operations.push(db.prepare("DELETE FROM mailbox WHERE recipient = ? AND sender = ? AND id = ?")
           .bind(sender, item.from, item.id));
       }
-      for (const item of outgoing) {
+      for (const item of allowed) {
         operations.push(db.prepare(
           "INSERT OR IGNORE INTO mailbox (recipient, sender, id, frame, expiry) " +
           "SELECT ?, ?, ?, ?, ? WHERE " +
@@ -138,7 +153,7 @@ export default {
       }
       const results = await db.batch(operations);
       const accepted = [];
-      for (const [index, item] of outgoing.entries()) {
+      for (const [index, item] of allowed.entries()) {
         const result = results[2 + received.length + index];
         if (result.meta.changes || await db.prepare(
           "SELECT 1 AS present FROM mailbox WHERE recipient = ? AND sender = ? AND id = ? AND frame = ?"
@@ -149,7 +164,9 @@ export default {
       const inbox = await db.prepare(
         "SELECT sender AS 'from', id, frame FROM mailbox WHERE recipient = ? AND expiry > ? ORDER BY expiry, rowid LIMIT 20"
       ).bind(sender, now).all();
-      return reply({inbox:inbox.results, accepted});
+      const messages = input.phoneDirectory === true
+        ? await addPhoneCards(env, sender, inbox.results) : inbox.results;
+      return reply({inbox:messages, accepted});
     } catch {
       return reply({error:"temporary_failure"}, 503);
     }

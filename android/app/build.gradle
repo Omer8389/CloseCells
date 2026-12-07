@@ -7,11 +7,12 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.closecells.app.p2pdiagnostictest'
+        applicationId 'com.closecells.app.directcontacttest'
         minSdk 26
         targetSdk 34
-        versionCode 17
-        versionName '0.17-test'
+        versionCode 61
+        versionName '0.60-test'
+        manifestPlaceholders = [closeCellsLabel: ('CloseCells ' + versionName.replace('-test', ' Test'))]
     }
 
     compileOptions {
@@ -22,5 +23,7 @@ android {
 
 dependencies {
     implementation 'io.github.webrtc-sdk:android:150.7871.04'
+    implementation 'androidx.media3:media3-exoplayer:1.5.1'
+    implementation 'androidx.media3:media3-transformer:1.5.1'
     testImplementation 'junit:junit:4.13.2'
 }

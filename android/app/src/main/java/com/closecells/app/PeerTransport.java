@@ -1,11 +1,15 @@
 package com.closecells.app;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.SystemClock;
 
 import org.webrtc.DataChannel;
 import org.webrtc.IceCandidate;
+import org.webrtc.IceCandidateErrorEvent;
 import org.webrtc.MediaConstraints;
 import org.webrtc.MediaStream;
 import org.webrtc.PeerConnection;
@@ -19,6 +23,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -31,8 +36,13 @@ final class PeerTransport implements AutoCloseable {
     private static final String CHANNEL = "closecells-messages";
     private static final int MAX_SESSIONS = 12;
     private static final int MAX_FRAME = 1200;
-    private static final long SESSION_LIFETIME = 5 * 60_000;
+    private static final long IDLE_BEFORE_EVICTION = 5 * 60_000;
     private static final long NEGOTIATION_LIFETIME = 30_000;
+    private static final long MANUAL_GATHERING_TIMEOUT = 20_000;
+    private static final long MANUAL_NEGOTIATION_TIMEOUT = 45_000;
+    private static final String NO_DIRECT_ROUTE = "P2P için doğrudan ağ yolu bulunamadı";
+    private static final String NO_MOBILE_ADDRESS =
+            "İki telefon da doğrudan erişilebilen bir ağ adresi bulamadı.";
     private static final int MAX_CANDIDATES = 24;
     private static boolean initialized;
 
@@ -47,28 +57,43 @@ final class PeerTransport implements AutoCloseable {
     private final Listener listener;
     private final String self;
     private final PeerConnectionFactory factory;
+    private final ConnectivityManager connectivity;
+    private final boolean manual;
     private final Map<String, Session> sessions = new HashMap<>();
     private final Map<String, Long> cooldown = new HashMap<>();
     private final Map<String, Packet> assemblies = new LinkedHashMap<>();
     private final Map<String, Long> completed = new LinkedHashMap<>();
     private final Map<String, EarlyCandidates> earlyCandidates = new LinkedHashMap<>();
     private boolean closed;
+    private String manualDiagnostic = "";
 
-    PeerTransport(Context context, Handler handler, String self, Listener listener) {
+    interface Invitation {
+        void ready(String description);
+        void failed(String reason);
+    }
+
+    PeerTransport(Context context, Handler handler, String self, Listener listener, boolean manual) {
+        this.manual = manual;
         this.handler = handler;
         this.self = self;
         this.listener = listener;
+        connectivity = context.getSystemService(ConnectivityManager.class);
+        initialize(context);
+        factory = PeerConnectionFactory.builder().createPeerConnectionFactory();
+    }
+
+    static void initialize(Context context) {
         if (!initialized) {
             PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions
                     .builder(context.getApplicationContext()).createInitializationOptions());
             initialized = true;
         }
-        factory = PeerConnectionFactory.builder().createPeerConnectionFactory();
     }
 
     boolean sendOrConnect(String peer, String frame, boolean signalingAvailable) {
         if (closed) return false;
         if (sendExisting(peer, frame)) return true;
+        if (manual) return false;
         long now = SystemClock.elapsedRealtime();
         cooldown.values().removeIf(expires -> expires <= now);
         if (!signalingAvailable || sessions.containsKey(peer) || cooldown.containsKey(peer)) return false;
@@ -88,13 +113,107 @@ final class PeerTransport implements AutoCloseable {
         return false;
     }
 
+    boolean beginInvitation(String peer, String id, long remaining, String offer, Invitation invitation) {
+        if (!manual || closed || remaining <= 0 || sessions.containsKey(peer)) return false;
+        boolean offerer = offer == null;
+        Session session = newSession(peer, id, offerer);
+        if (session == null) return false;
+        session.invitation = invitation;
+        session.remoteHasCandidates = offer != null && PeerSignal.hasCandidates(offer);
+        if (offer != null) session.remoteSummary = PeerSignal.directSummary(offer);
+        session.updateDiagnostic();
+        session.invitationExpiry = () -> {
+            if (active(session) && !session.open()) fail(session, "P2P davetinin süresi doldu.");
+        };
+        handler.postDelayed(session.invitationExpiry, remaining);
+        try {
+            if (offerer) {
+                DataChannel data = session.connection.createDataChannel(CHANNEL, new DataChannel.Init());
+                if (data == null) {
+                    fail(session, "P2P veri kanalı açılamadı.");
+                    return true;
+                }
+                session.attach(data);
+                session.connection.createOffer(localDescription(session), new MediaConstraints());
+            } else {
+                session.deferredOfferCandidates = PeerSignal.manualOfferCandidates(offer);
+                setRemote(session, SessionDescription.Type.OFFER, PeerSignal.initialSdp(offer),
+                        () -> session.connection.createAnswer(localDescription(session), new MediaConstraints()));
+            }
+        } catch (IOException | RuntimeException | LinkageError failure) {
+            android.util.Log.w("CloseCells", "P2P invitation setup failed", failure);
+            fail(session, "P2P daveti hazırlanamadı.");
+        }
+        return true;
+    }
+
+    boolean applyInvitationAnswer(String key, String id, String peer, String answer) throws IOException {
+        Session session = sessions.get(key);
+        if (!manual || session == null || !session.offerer || !session.published
+                || session.hasAnswer || !session.id.equals(id)) return false;
+        session.remoteSummary = PeerSignal.directSummary(answer);
+        session.updateDiagnostic();
+        if (!session.localHasCandidates && !PeerSignal.hasCandidates(answer)) {
+            fail(session, NO_MOBILE_ADDRESS);
+            throw new IOException(NO_MOBILE_ADDRESS);
+        }
+        Session previous = sessions.get(peer);
+        if (previous != null) closeSession(previous);
+        sessions.remove(key);
+        session.peer = peer;
+        sessions.put(peer, session);
+        session.hasAnswer = true;
+        session.checkSummary = "Karşı telefonun yanıtı işleniyor";
+        session.updateDiagnostic();
+        listener.status(peer, "P2P bağlantısı kuruluyor");
+        setRemote(session, SessionDescription.Type.ANSWER, answer, () -> {});
+        handler.postDelayed(() -> {
+            if (active(session) && !session.open()) fail(session, session.directFailure());
+        }, MANUAL_NEGOTIATION_TIMEOUT);
+        return true;
+    }
+
+    boolean hasInvitation(String peer, String id) {
+        Session session = sessions.get(peer);
+        return session != null && session.id.equals(id);
+    }
+
+    boolean anyOpenChannel() {
+        return sessions.values().stream().anyMatch(Session::open);
+    }
+
+    void cancelInvitation(String peer) {
+        Session session = sessions.get(peer);
+        if (session != null) fail(session, "P2P daveti kapatıldı.");
+    }
+
+    void cancelPendingInvitations() {
+        for (Session session : new ArrayList<>(sessions.values())) {
+            if (!session.open()) fail(session, "P2P daveti kapatıldı.");
+        }
+    }
+
+    boolean hasOpenChannel(String peer) {
+        Session session = sessions.get(peer);
+        return session != null && session.open();
+    }
+
+    boolean anyEstablishedDataChannel() {
+        // An open data channel can recover from a temporary ICE interruption.
+        return sessions.values().stream().anyMatch(session -> session.everOpened && session.hasOpenDataChannel());
+    }
+
     boolean sendExisting(String peer, String frame) {
         Session session = sessions.get(peer);
         if (session == null || !session.open()) return false;
         byte[] bytes = frame.getBytes(StandardCharsets.US_ASCII);
-        if (bytes.length > MAX_FRAME) return false;
+        boolean attachment = AttachmentWire.isFrame(frame);
+        if (bytes.length > (attachment ? AttachmentWire.DIRECT_FRAME : MAX_FRAME)) return false;
         try {
-            return session.channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false));
+            if (attachment && session.channel.bufferedAmount() > 256 * 1024) return false;
+            if (!session.channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false))) return false;
+            session.lastActivity = SystemClock.elapsedRealtime();
+            return true;
         } catch (RuntimeException failure) {
             closeSession(session);
             return false;
@@ -102,7 +221,7 @@ final class PeerTransport implements AutoCloseable {
     }
 
     void receiveSignal(String peer, String payload) throws IOException {
-        if (closed || self.equals(peer)) return;
+        if (closed || manual || self.equals(peer)) return;
         PeerSignal part = PeerSignal.read(payload);
         long now = SystemClock.elapsedRealtime();
         assemblies.values().removeIf(packet -> packet.expires <= now);
@@ -194,22 +313,55 @@ final class PeerTransport implements AutoCloseable {
             @Override public void onCreateSuccess(SessionDescription sdp) {
                 dispatch(session, () -> session.connection.setLocalDescription(new DescriptionObserver(session) {
                     @Override public void onSetSuccess() {
-                        dispatch(session, () -> session.publishDescription(sdp.description));
+                        dispatch(session, () -> {
+                            if (manual) {
+                                session.localReady = true;
+                                if (session.connection.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE) {
+                                    session.publishInvitation();
+                                } else {
+                                    handler.postDelayed(() -> dispatch(session, session::publishInvitation),
+                                            MANUAL_GATHERING_TIMEOUT);
+                                }
+                            } else {
+                                session.publishDescription(sdp.description);
+                            }
+                        });
                     }
                 }, sdp));
             }
         };
     }
 
+    private boolean activeNetworkIsCellular(Network network) {
+        NetworkCapabilities capabilities = network == null ? null : connectivity.getNetworkCapabilities(network);
+        return capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+
+    static boolean waitAfterIceFailure(boolean manual, boolean everOpened) {
+        return manual && !everOpened;
+    }
+
+    static PeerConnection.RTCConfiguration connectionConfig(boolean manual) {
+        List<PeerConnection.IceServer> servers = new ArrayList<>(Arrays.asList(
+                PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()));
+        if (manual) servers.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:53").createIceServer());
+        PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(servers);
+        config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
+        if (manual) config.tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED;
+        // Also gather on ports routed by Android when binding to a specific adapter fails.
+        config.enableIceGatheringOnAnyAddressPorts = manual;
+        return config;
+    }
+
     private Session newSession(String peer, String id, boolean offerer) {
-        if (sessions.size() >= MAX_SESSIONS) return null;
-        Session session = new Session(peer, id, offerer);
+        if (sessions.size() >= MAX_SESSIONS && !evictIdleSession()) return null;
         try {
-            PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(Arrays.asList(
-                    PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
-                    PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()));
-            config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
-            session.connection = factory.createPeerConnection(config, session);
+            Network network = manual && connectivity != null ? connectivity.getActiveNetwork() : null;
+            Session session = new Session(peer, id, offerer, network, activeNetworkIsCellular(network));
+            session.connection = factory.createPeerConnection(connectionConfig(manual), session);
             if (session.connection == null) {
                 listener.status(peer, "P2P bağlantısı başlatılamadı");
                 cooldown.put(peer, SystemClock.elapsedRealtime() + DirectDelivery.CONNECT_MS);
@@ -221,16 +373,14 @@ final class PeerTransport implements AutoCloseable {
                 session.pending.addAll(batch.candidates);
             }
             listener.status(peer, "P2P bağlantısı kuruluyor");
-            handler.postDelayed(() -> {
+            if (!manual) handler.postDelayed(() -> {
                 if (active(session) && !session.open()) {
                     fail(session, session.timeoutStatus());
                 }
             }, NEGOTIATION_LIFETIME);
-            handler.postDelayed(() -> {
-                if (active(session)) fail(session, "P2P bağlantısı yeniden kurulacak");
-            }, SESSION_LIFETIME);
             return session;
-        } catch (RuntimeException unavailable) {
+        } catch (RuntimeException | LinkageError unavailable) {
+            android.util.Log.w("CloseCells", "P2P peer setup failed", unavailable);
             cooldown.put(peer, SystemClock.elapsedRealtime() + DirectDelivery.CONNECT_MS);
             listener.status(peer, "P2P bağlantısı başlatılamadı");
             return null;
@@ -249,19 +399,31 @@ final class PeerTransport implements AutoCloseable {
         handler.post(() -> {
             if (!active(session)) return;
             try { task.run(); }
-            catch (RuntimeException failure) { fail(session, "P2P bağlantısı kesildi"); }
+            catch (RuntimeException | LinkageError failure) {
+                android.util.Log.w("CloseCells", "P2P callback failed", failure);
+                fail(session, "P2P bağlantısı kesildi");
+            }
         });
     }
 
     private void closeSession(Session session) {
         if (sessions.get(session.peer) != session) return;
         sessions.remove(session.peer);
+        if (session.invitationExpiry != null) handler.removeCallbacks(session.invitationExpiry);
+        session.invitation = null;
         if (session.channel != null) {
-            session.channel.unregisterObserver();
-            session.channel.close();
-            session.channel.dispose();
+            try {
+                session.channel.unregisterObserver();
+                session.channel.dispose();
+            } catch (RuntimeException | LinkageError failure) {
+                android.util.Log.w("CloseCells", "P2P channel release failed", failure);
+            }
         }
-        session.connection.dispose();
+        try {
+            session.connection.dispose();
+        } catch (RuntimeException | LinkageError failure) {
+            android.util.Log.w("CloseCells", "P2P connection release failed", failure);
+        }
         cooldown.put(session.peer, SystemClock.elapsedRealtime() + DirectDelivery.CONNECT_MS);
         listener.changed();
     }
@@ -269,7 +431,46 @@ final class PeerTransport implements AutoCloseable {
     private void fail(Session session, String reason) {
         if (!active(session)) return;
         listener.status(session.peer, reason);
+        Invitation invitation = session.invitation;
+        session.invitation = null;
         closeSession(session);
+        if (invitation != null) invitation.failed(reason);
+    }
+
+    private boolean evictIdleSession() {
+        long cutoff = SystemClock.elapsedRealtime() - IDLE_BEFORE_EVICTION;
+        Session oldest = null;
+        for (Session session : sessions.values()) {
+            if (session.open() && session.lastActivity <= cutoff
+                    && (oldest == null || session.lastActivity < oldest.lastActivity)) {
+                oldest = session;
+            }
+        }
+        if (oldest == null) return false;
+        fail(oldest, "Boştaki P2P bağlantısı kapandı");
+        return true;
+    }
+
+    void pauseSignaling() {
+        for (Session session : new ArrayList<>(sessions.values())) {
+            if (!session.open()) {
+                fail(session, "Yeni P2P bağlantısı için HTTPS aktarımını aç");
+                cooldown.remove(session.peer);
+            }
+        }
+        assemblies.clear();
+        earlyCandidates.clear();
+    }
+
+    String manualDiagnostic() { return manualDiagnostic; }
+
+    void defaultNetworkChanged(Network network) {
+        if (!manual || closed || network == null) return;
+        for (Session session : new ArrayList<>(sessions.values())) {
+            // The callback can reach the handler after an invite has already used the new network.
+            if (session.everOpened || session.open() || network.equals(session.startedOn)) continue;
+            fail(session, "Bağlantı hazırlanırken ağ değişti. Yeni P2P daveti oluştur.");
+        }
     }
 
     void reset() {
@@ -323,27 +524,112 @@ final class PeerTransport implements AutoCloseable {
     }
 
     private final class Session implements PeerConnection.Observer {
-        final String peer;
+        String peer;
         final String id;
         final boolean offerer;
+        final Network startedOn;
+        final boolean cellular;
         final LinkedHashSet<String> candidates = new LinkedHashSet<>();
         final List<PeerSignal.Candidate> pending = new ArrayList<>();
+        List<PeerSignal.Candidate> deferredOfferCandidates = Collections.emptyList();
         PeerConnection connection;
         DataChannel channel;
         boolean published;
+        boolean localReady;
+        Invitation invitation;
+        Runnable invitationExpiry;
+        boolean remoteHasCandidates;
+        boolean localHasCandidates;
+        boolean everOpened;
+        String localSummary = "Adresler toplanıyor";
+        String remoteSummary = "Adresler bekleniyor";
+        String checkSummary = "Hazırlanıyor";
+        int stunErrorCode;
+        String stunErrorReason = "";
+        int discoveredCandidates;
         boolean hasAnswer;
         boolean remoteReady;
         int sentCandidates;
         int receivedCandidates;
+        long lastActivity = SystemClock.elapsedRealtime();
 
-        Session(String peer, String id, boolean offerer) {
+        Session(String peer, String id, boolean offerer, Network startedOn, boolean cellular) {
             this.peer = peer;
             this.id = id;
             this.offerer = offerer;
+            this.startedOn = startedOn;
+            this.cellular = cellular;
+        }
+
+        void updateDiagnostic() {
+            if (!manual) return;
+            manualDiagnostic = "Bu telefon (" + (cellular ? "mobil veri" : "Wi-Fi veya diğer ağ") + "): "
+                    + localSummary + "\nKarşı telefon: " + remoteSummary + "\nBağlantı aşaması: " + checkSummary;
+            if (cellular && !everOpened) {
+                manualDiagnostic += "\nWebRTC'nin topladığı aday sayısı: " + discoveredCandidates;
+            }
+            if (stunErrorCode != 0 && !everOpened) {
+                manualDiagnostic += "\nSon STUN adres keşfi hatası: " + stunErrorCode + stunErrorReason;
+            }
+        }
+
+        void reportOpen() {
+            everOpened = true;
+            checkSummary = "Veri kanalı açık";
+            updateDiagnostic();
+            listener.status(peer, "P2P bağlı");
+        }
+
+        String directFailure() {
+            if (cellular && published && !localHasCandidates) {
+                return "Bu telefonda paylaşılabilir mobil ağ adresi bulunamadı.";
+            }
+            return NO_DIRECT_ROUTE;
         }
 
         boolean open() {
+            return hasOpenDataChannel() && (!manual || iceConnected());
+        }
+
+        private boolean hasOpenDataChannel() {
             return channel != null && channel.state() == DataChannel.State.OPEN;
+        }
+
+        private boolean iceConnected() {
+            PeerConnection.IceConnectionState state = connection.iceConnectionState();
+            return state == PeerConnection.IceConnectionState.CONNECTED
+                    || state == PeerConnection.IceConnectionState.COMPLETED;
+        }
+
+        void publishInvitation() {
+            if (!localReady || published || invitation == null) return;
+            try {
+                SessionDescription description = connection.getLocalDescription();
+                if (description == null) throw new IOException();
+                String sdp = PeerSignal.manualSdp(description.description, cellular, candidates);
+                localSummary = PeerSignal.directSummary(sdp);
+                updateDiagnostic();
+                localHasCandidates = PeerSignal.hasCandidates(sdp);
+                // ICE can discover the other address from an incoming connectivity check.
+                if (!offerer && !localHasCandidates && !remoteHasCandidates) {
+                    fail(this, NO_MOBILE_ADDRESS);
+                    return;
+                }
+                published = true;
+                checkSummary = offerer ? "Davet hazır, karşı telefonun yanıtı bekleniyor"
+                        : "Yanıt hazır, karşı telefonun açması bekleniyor";
+                updateDiagnostic();
+                Invitation callback = invitation;
+                invitation = null;
+                callback.ready(sdp);
+                // Do not start checks against the offer before handing off the answer packet.
+                if (active(this)) {
+                    for (PeerSignal.Candidate candidate : deferredOfferCandidates) addCandidate(candidate);
+                    deferredOfferCandidates = Collections.emptyList();
+                }
+            } catch (IOException unavailable) {
+                fail(this, "P2P için uygun ağ adresi bulunamadı.");
+            }
         }
 
         String timeoutStatus() {
@@ -394,7 +680,7 @@ final class PeerTransport implements AutoCloseable {
                 @Override public void onStateChange() {
                     dispatch(Session.this, () -> {
                         if (open()) {
-                            listener.status(peer, "P2P bağlı");
+                            reportOpen();
                             listener.changed();
                         } else if (channel.state() == DataChannel.State.CLOSED) {
                             fail(Session.this, "P2P veri kanalı kapandı");
@@ -402,20 +688,35 @@ final class PeerTransport implements AutoCloseable {
                     });
                 }
                 @Override public void onMessage(DataChannel.Buffer buffer) {
-                    if (buffer.binary || buffer.data.remaining() > MAX_FRAME) return;
+                    if (buffer.binary || buffer.data.remaining() > AttachmentWire.DIRECT_FRAME) return;
                     byte[] bytes = new byte[buffer.data.remaining()];
                     buffer.data.get(bytes);
                     String frame = new String(bytes, StandardCharsets.US_ASCII);
-                    dispatch(Session.this, () -> listener.received(peer, frame));
+                    if (bytes.length <= MAX_FRAME || AttachmentWire.isFrame(frame)) {
+                        dispatch(Session.this, () -> {
+                            lastActivity = SystemClock.elapsedRealtime();
+                            listener.received(peer, frame);
+                        });
+                    }
                 }
             });
             if (open()) {
-                listener.status(peer, "P2P bağlı");
+                reportOpen();
                 listener.changed();
             }
         }
 
         @Override public void onIceCandidate(IceCandidate candidate) {
+            if (manual) {
+                if (candidate != null && candidate.sdpMLineIndex == 0) dispatch(this, () -> {
+                    if (published || candidate.sdp == null) return;
+                    discoveredCandidates++;
+                    if (candidates.size() >= MAX_CANDIDATES) return;
+                    String endpoint = PeerSignal.directInternetCandidate(candidate.sdp);
+                    if (endpoint != null) candidates.add(endpoint);
+                });
+                return;
+            }
             dispatch(this, () -> {
                 String sanitized = PeerSignal.publicCandidate(candidate.sdp);
                 if (sanitized == null || !PeerSignal.validMid(candidate.sdpMid)) return;
@@ -426,13 +727,54 @@ final class PeerTransport implements AutoCloseable {
             });
         }
 
-        @Override public void onIceGatheringChange(PeerConnection.IceGatheringState state) {}
+        @Override public void onIceGatheringChange(PeerConnection.IceGatheringState state) {
+            if (manual && state == PeerConnection.IceGatheringState.COMPLETE) {
+                dispatch(this, this::publishInvitation);
+            }
+        }
 
         @Override public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
             if (state == PeerConnection.IceConnectionState.FAILED || state == PeerConnection.IceConnectionState.CLOSED) {
-                dispatch(this, () -> fail(this, state == PeerConnection.IceConnectionState.FAILED
-                        ? "P2P için doğrudan ağ yolu bulunamadı" : "P2P bağlantısı kapandı"));
+                dispatch(this, () -> {
+                    boolean failed = state == PeerConnection.IceConnectionState.FAILED;
+                    if (failed && waitAfterIceFailure(manual, everOpened)) {
+                        // The invitation or negotiation deadline still owns the final timeout.
+                        checkSummary = !published ? "Adresler toplanıyor"
+                                : hasAnswer ? "Doğrudan ağ yolu yeniden bekleniyor"
+                                : "Karşı telefonun bağlantı denemesi bekleniyor";
+                        updateDiagnostic();
+                        return;
+                    }
+                    if (manual) {
+                        checkSummary = failed ? "Doğrudan ağ yolu açılamadı" : "Ağ yolu kapandı";
+                        updateDiagnostic();
+                    }
+                    fail(this, failed ? directFailure() : "P2P bağlantısı kapandı");
+                });
+            } else if (manual) {
+                dispatch(this, () -> manualIceChanged(state));
             }
+        }
+
+        private void manualIceChanged(PeerConnection.IceConnectionState state) {
+            switch (state) {
+                case CHECKING:
+                    checkSummary = "Doğrudan ağ yolları sınanıyor";
+                    break;
+                case CONNECTED:
+                case COMPLETED:
+                    if (open()) reportOpen();
+                    else checkSummary = "Ağ yolu bulundu, veri kanalı bekleniyor";
+                    break;
+                case DISCONNECTED:
+                    checkSummary = "Ağ yolu kesildi, yeniden deneniyor";
+                    listener.status(peer, "P2P bağlantısı bekleniyor");
+                    break;
+                default:
+                    return;
+            }
+            updateDiagnostic();
+            listener.changed();
         }
 
         @Override public void onDataChannel(DataChannel data) {
@@ -443,7 +785,27 @@ final class PeerTransport implements AutoCloseable {
         }
         @Override public void onSignalingChange(PeerConnection.SignalingState state) {}
         @Override public void onIceConnectionReceivingChange(boolean receiving) {}
-        @Override public void onIceCandidatesRemoved(IceCandidate[] removed) {}
+        @Override public void onIceCandidateError(IceCandidateErrorEvent event) {
+            if (manual && event != null) dispatch(this, () -> {
+                if (everOpened) return;
+                stunErrorCode = event.errorCode;
+                String reason = event.errorText == null ? "" : event.errorText;
+                if (reason.contains("host lookup")) stunErrorReason = " · sunucu adı çözümlenemedi";
+                else if (reason.contains("timed out")) stunErrorReason = " · sunucuya istek zaman aşımına uğradı";
+                else stunErrorReason = "";
+                updateDiagnostic();
+            });
+        }
+        @Override public void onIceCandidatesRemoved(IceCandidate[] removed) {
+            if (manual && removed != null) dispatch(this, () -> {
+                if (published) return;
+                for (IceCandidate candidate : removed) {
+                    if (candidate != null && candidate.sdpMLineIndex == 0 && candidate.sdp != null) {
+                        candidates.remove(PeerSignal.directInternetCandidate(candidate.sdp));
+                    }
+                }
+            });
+        }
         @Override public void onAddStream(MediaStream stream) {}
         @Override public void onRemoveStream(MediaStream stream) {}
         @Override public void onRenegotiationNeeded() {}

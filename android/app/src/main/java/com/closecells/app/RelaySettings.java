@@ -1,5 +1,6 @@
 package com.closecells.app;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -8,6 +9,8 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 
 final class RelaySettings {
+    private static final String HEADER = "CloseCells İnternet Ayarları";
+    private static final byte[] FILE_PREFIX = (HEADER + "\n").getBytes(StandardCharsets.UTF_8);
     private static final String ADDRESS_LABEL = "HTTPS servis adresi";
     private static final String KEY_LABEL = "Aile erişim anahtarı";
     private static final int MAX_FILE_BYTES = 4096;
@@ -23,6 +26,18 @@ final class RelaySettings {
 
     static boolean validAccessKey(String value) {
         return value.matches("[A-Za-z0-9_-]{24,128}");
+    }
+
+    static boolean hasHeader(BufferedInputStream input) throws IOException {
+        input.mark(FILE_PREFIX.length + 1);
+        try {
+            for (byte expected : FILE_PREFIX) {
+                if (input.read() != (expected & 0xff)) return false;
+            }
+            return true;
+        } finally {
+            input.reset();
+        }
     }
 
     static String normalizeOrigin(String value) throws IOException {
@@ -66,7 +81,7 @@ final class RelaySettings {
     }
 
     String asText() {
-        return "CloseCells İnternet Ayarları\n\n" + ADDRESS_LABEL + "\n" + origin
+        return HEADER + "\n\n" + ADDRESS_LABEL + "\n" + origin
                 + "\n\n" + KEY_LABEL + "\n" + accessKey + "\n";
     }
 }
