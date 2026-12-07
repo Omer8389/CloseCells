@@ -2,9 +2,11 @@ package com.closecells.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.graphics.Typeface;
@@ -28,6 +30,8 @@ import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import com.google.zxing.common.BitMatrix;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
@@ -302,8 +306,7 @@ public final class MainActivity extends Activity {
         title.setAutoSizeTextTypeUniformWithConfiguration(15, 24, 1,
                 android.util.TypedValue.COMPLEX_UNIT_SP);
         bar.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
-        action(bar, R.drawable.ic_download_qr, "İndirme barkodu",
-                () -> notice("İndirme barkodu", "Kararlı sürüm yayımlandığında indirme QR kodu burada görünür."));
+        action(bar, R.drawable.ic_download_qr, "İndirme barkodu", this::showDownloadQr);
         ImageButton menu = action(bar, R.drawable.ic_more, "Menü", null);
         menu.setOnClickListener(view -> showMenu(menu));
         root.addView(bar);
@@ -1888,6 +1891,47 @@ public final class MainActivity extends Activity {
 
     private void save(SharedPreferences.Editor editor) throws IOException {
         if (!editor.commit()) throw new IOException("Cihaza kayıt yapılamadı.");
+    }
+
+    private void showDownloadQr() {
+        BitMatrix modules = DownloadQr.matrix();
+        int size = modules.getWidth();
+        int[] pixels = new int[size * size];
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                pixels[y * size + x] = modules.get(x, y) ? Color.BLACK : Color.WHITE;
+            }
+        }
+        int edge = size * 8;
+        Bitmap qr = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888);
+        ImageView image = new ImageView(this);
+        image.setImageBitmap(Bitmap.createScaledBitmap(qr, edge, edge, false));
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setContentDescription("CloseCells GitHub indirme QR kodu");
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setPadding(dp(20), dp(12), dp(20), dp(8));
+        content.addView(image, new LinearLayout.LayoutParams(-1, dp(216)));
+        TextView caption = text("Başka bir Android telefonun kamerasıyla QR kodunu okut.", 15, TEXT);
+        caption.setGravity(Gravity.CENTER);
+        content.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+        new AlertDialog.Builder(this).setTitle("İndirme barkodu").setView(content)
+                .setPositiveButton("GitHub’da aç", (dialog, which) -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(DownloadQr.URL)));
+                    } catch (ActivityNotFoundException error) {
+                        shareDownloadLink();
+                    }
+                })
+                .setNeutralButton("Paylaş", (dialog, which) -> shareDownloadLink())
+                .setNegativeButton("Kapat", null).show();
+    }
+
+    private void shareDownloadLink() {
+        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, DownloadQr.URL);
+        startActivity(Intent.createChooser(send, "CloseCells indirme bağlantısı"));
     }
 
     private ImageButton action(LinearLayout bar, int icon, String label, Runnable onClick) {

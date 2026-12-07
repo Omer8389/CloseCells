@@ -10,14 +10,20 @@ android {
         applicationId 'com.closecells.app.directcontacttest'
         minSdk 26
         targetSdk 34
-        versionCode 61
-        versionName '0.60-test'
-        manifestPlaceholders = [closeCellsLabel: ('CloseCells ' + versionName.replace('-test', ' Test'))]
+        versionCode 62
+        versionName '0.61'
+        manifestPlaceholders = [closeCellsLabel: ('CloseCells ' + versionName)]
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
     }
 }
 
@@ -25,5 +31,6 @@ dependencies {
     implementation 'io.github.webrtc-sdk:android:150.7871.04'
     implementation 'androidx.media3:media3-exoplayer:1.5.1'
     implementation 'androidx.media3:media3-transformer:1.5.1'
+    implementation 'com.google.zxing:core:3.5.3'
     testImplementation 'junit:junit:4.13.2'
 }

@@ -1,0 +1,56 @@
+name: CloseCells Android APK doğrulaması
+
+on:
+  push:
+    branches: ['release/android-*']
+    paths: ['android/**', 'relay/**', '.github/workflows/android-release-check.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Build APKs and run protocol tests
+        run: |
+          node --test relay/relay.test.mjs
+          gradle -p android --no-daemon testDebugUnitTest assembleDebug assembleRelease
+      - name: Prepare APK for local signing
+        run: |
+          stage="$RUNNER_TEMP/closecells-apk"
+          mkdir -p "$stage"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/zipalign" -f -P 16 4 android/app/build/outputs/apk/release/app-release-unsigned.apk "$stage/CloseCells-unsigned.apk"
+          cp "$tools/lib/apksigner.jar" "$tools/aapt" "$tools/zipalign" "$stage/"
+          "$tools/aapt" dump badging "$stage/CloseCells-unsigned.apk" > "$stage/apk-info.txt"
+          cat "$stage/apk-info.txt"
+          (cd "$stage" && sha256sum CloseCells-unsigned.apk > unsigned.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CloseCells-Android-signing-input
+          path: ${{ runner.temp }}/closecells-apk/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install Android 8 emulator
+        run: |
+          sudo chmod a+rw /dev/kvm
+          sdkmanager 'emulator' 'system-images;android-26;google_apis;x86'
+          printf 'no\n' | avdmanager create avd --force --name closecells-26 --package 'system-images;android-26;google_apis;x86'
+      - name: Open download QR on Android 8.0
+        run: bash android/tests/download-qr-smoke.sh
