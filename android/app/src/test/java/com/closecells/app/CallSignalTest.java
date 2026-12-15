@@ -16,6 +16,45 @@ public final class CallSignalTest {
             + "a=candidate:1 1 udp 10 192.168.0.5 43210 typ host\r\n";
     private static final String VIDEO = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\n";
 
+    @Test public void videoInvitationRequiresBothPhonesToOptIn() {
+        assertTrue(CallSignal.dualVideo(true, "2"));
+        assertFalse(CallSignal.dualVideo(false, "2"));
+        assertFalse(CallSignal.dualVideo(true, "1"));
+        assertFalse(CallSignal.dualVideo(true, "3"));
+    }
+
+    @Test public void displayIsTheSecondNegotiatedVideoSection() throws Exception {
+        String dual = AUDIO + VIDEO + "a=mid:camera\r\n" + VIDEO + "a=mid:display-2\r\n";
+        String clean = CallSignal.description(dual, true, true);
+        assertEquals("display-2", CallSignal.screenMid(clean));
+        assertFalse(clean.contains("192.168."));
+        assertThrows(IOException.class, () -> CallSignal.description(dual, true));
+        assertThrows(IOException.class, () -> CallSignal.description(dual, false, true));
+        assertThrows(IOException.class, () -> CallSignal.description(dual + VIDEO, true, true));
+        assertThrows(IOException.class, () -> CallSignal.description(AUDIO + VIDEO, true, true));
+        assertThrows(IOException.class, () -> CallSignal.screenMid(AUDIO + VIDEO + VIDEO));
+        String host = "candidate:1 1 udp 10 192.168.0.5 43210 typ host";
+        assertEquals(2, CallSignal.Candidate.read("2\n2\n" + host, true).line);
+        assertThrows(IOException.class, () -> CallSignal.Candidate.read("3\n3\n" + host, true));
+    }
+
+    @Test public void largeCameraAndScreenDescriptionKeepsOtherLimitsIntact() throws Exception {
+        String codecList = "a=rtpmap:96 VP8/90000\r\n".repeat(320);
+        String dual = AUDIO + VIDEO + "a=mid:1\r\n" + codecList + VIDEO + "a=mid:2\r\n" + codecList;
+        String id = UUID.randomUUID().toString();
+        assertThrows(IOException.class, () -> PeerSignal.encode("o", id, dual));
+        assertThrows(IOException.class, () -> CallSignal.encode("i1", id, dual));
+        assertThrows(IOException.class, () -> CallSignal.encode("a", id, dual.repeat(4)));
+        CallSignal.Inbox inbox = new CallSignal.Inbox();
+        CallSignal.Packet result = null;
+        for (String part : CallSignal.encode("a", id, dual)) {
+            assertTrue(part.length() <= MessageLink.MAX_BYTES);
+            result = inbox.read("peer", part, 0);
+        }
+        assertNotNull(result);
+        assertEquals(dual, result.payload);
+    }
+
     @Test public void audioAndVideoDescriptionsExcludeAddressesAndKeepMedia() throws Exception {
         String filtered = CallSignal.description(AUDIO + VIDEO, true);
         assertFalse(filtered.contains("192.168.0.5"));

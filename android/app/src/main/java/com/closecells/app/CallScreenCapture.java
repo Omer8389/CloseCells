@@ -11,6 +11,8 @@ import android.util.Log;
 import android.view.Display;
 
 import org.webrtc.EglBase;
+import org.webrtc.CapturerObserver;
+import org.webrtc.VideoFrame;
 import org.webrtc.PeerConnectionFactory;
 import org.webrtc.ScreenCapturerAndroid;
 import org.webrtc.SurfaceTextureHelper;
@@ -43,6 +45,7 @@ final class CallScreenCapture implements AutoCloseable {
     private boolean initialized;
     private boolean watchingDisplay;
     private boolean closed;
+    private volatile boolean paused;
     private Point size;
 
     CallScreenCapture(Context context, Handler main, PeerConnectionFactory factory,
@@ -69,7 +72,14 @@ final class CallScreenCapture implements AutoCloseable {
                 main.post(() -> resize(width, height));
             }
         });
-        capturer.initialize(texture, context, source.getCapturerObserver());
+        CapturerObserver output = source.getCapturerObserver();
+        capturer.initialize(texture, context, new CapturerObserver() {
+            @Override public void onCapturerStarted(boolean ok) { output.onCapturerStarted(ok); }
+            @Override public void onCapturerStopped() { output.onCapturerStopped(); }
+            @Override public void onFrameCaptured(VideoFrame frame) {
+                if (!paused) output.onFrameCaptured(frame);
+            }
+        });
         initialized = true;
         Point display = displaySize();
         size = captureSize(display.x, display.y);
@@ -82,6 +92,9 @@ final class CallScreenCapture implements AutoCloseable {
         }
         return track;
     }
+
+    // Never forward a projection of the call itself (including its protected video surfaces).
+    void pause(boolean paused) { this.paused = paused; }
 
     private Point displaySize() {
         Display display = displays == null ? null : displays.getDisplay(Display.DEFAULT_DISPLAY);

@@ -57,7 +57,7 @@ public final class MessageService extends Service {
     private static final int CALL_ID = 182;
     private static final int MISSED_CALL_ID = 183;
     private static final int ONGOING_CALL_ID = 184;
-    private static final String ONGOING_CHANNEL = "closecells-ongoing-calls";
+    static final String ONGOING_CHANNEL = "closecells-ongoing-calls";
     private static final String MISSED_CALL_CHANNEL = "closecells-missed-calls";
     private static final String SERVICE_CHANNEL = "closecells-internet-service";
     private static final String MESSAGE_CHANNEL = "closecells-new-messages";
@@ -378,17 +378,37 @@ public final class MessageService extends Service {
     }
 
     static void attachCallScreen(CallActivity activity) {
-        if (running != null) running.callScreen = activity;
+        if (running == null) return;
+        running.callScreen = activity;
+        Calls.Call call = currentCall();
+        if (call != null && call.screenSharing && call.media != null) call.media.pauseDisplay(true);
     }
 
     static void detachCallScreen(CallActivity activity, String id) {
         if (running == null || running.callScreen != activity) return;
-        running.calls.showVideo(id, null, null);
+        running.calls.showVideo(id, null, null, null);
         running.callScreen = null;
+        Calls.Call call = currentCall();
+        if (call != null && call.id.equals(id) && call.screenSharing && call.media != null) {
+            call.media.pauseDisplay(false);
+        }
+        refreshCallNotification(id);
     }
 
-    static void showCallVideo(String id, org.webrtc.VideoSink local, org.webrtc.VideoSink remote) {
-        if (running != null) running.calls.showVideo(id, local, remote);
+    static void refreshCallNotification(String id) {
+        Calls.Call call = currentCall();
+        if (call == null || call != running.foregroundCall || !call.id.equals(id)
+                || call.stage == Calls.Stage.ENDED || !running.notifications.areNotificationsEnabled()) return;
+        try {
+            running.notifications.notify(ONGOING_CALL_ID, running.ongoingNotification(call));
+        } catch (RuntimeException failure) {
+            Log.w(TAG, "Could not refresh ongoing call", failure);
+        }
+    }
+
+    static void showCallVideo(String id, org.webrtc.VideoSink local, org.webrtc.VideoSink remote,
+                              org.webrtc.VideoSink display) {
+        if (running != null) running.calls.showVideo(id, local, remote, display);
     }
 
     static void answerCall(String id) {
@@ -406,19 +426,20 @@ public final class MessageService extends Service {
     static boolean startScreenShare(String id, Intent permission) {
         Calls.Call call = currentCall();
         if (call == null || !call.id.equals(id) || call.screenSharing) return false;
-        CallActivity screen = running.callScreen;
-        if (screen != null) screen.protectSharedWindow(true);
-        boolean started = running.calls.startScreenShare(id, permission);
-        if (!started && screen != null) screen.protectSharedWindow(false);
-        return started;
+        if (running.callScreen != null && !running.callScreen.isFinishing()) return false;
+        return running.calls.startScreenShare(id, permission);
     }
 
     static void stopScreenShare(String id) {
         if (running != null) running.calls.stopScreenShare(id);
     }
 
-    static boolean isSmallCallWindow(String id) {
-        return running != null && running.callScreen != null && running.callScreen.isSmallCallWindow(id);
+    static boolean prepareScreenShare(String id, boolean fromPip) {
+        if (running == null) return false;
+        CallActivity screen = running.callScreen;
+        if (fromPip && (screen == null || !screen.isSmallCallWindow(id))) return false;
+        if (screen != null) screen.dismissForProjection(id);
+        return true;
     }
 
     static PendingIntent screenShareStopAction(Context context, String id) {
@@ -474,7 +495,10 @@ public final class MessageService extends Service {
     }
 
     private PendingIntent showCall(Calls.Call call) {
-        return PendingIntent.getActivity(this, call.id.hashCode(), CallActivity.intent(this, call.id, false),
+        Intent returnToCall = CallActivity.intent(this, call.id, false)
+                .setData(Uri.fromParts("closecells-call", call.id, null))
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return PendingIntent.getActivity(this, call.id.hashCode(), returnToCall,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
@@ -482,13 +506,15 @@ public final class MessageService extends Service {
         String name = state.getString("contact." + call.peer, "CloseCells");
         if (name == null || name.trim().isEmpty()) name = "CloseCells";
         String label = call.screenSharing ? "Ekran paylaşımı açık"
+                : call.remoteScreenSharing ? "Ekran paylaşımını izliyorsun"
                 : call.video ? "Görüntülü görüşme" : "Sesli görüşme";
         if (call.stage == Calls.Stage.RECONNECTING) label = "Yeniden bağlanıyor…";
         else if (call.connectedAt < 0) label = "Arama bağlanıyor…";
         PendingIntent show = showCall(call);
         PendingIntent end = callServiceAction(this, END_CALL, call.id);
         Notification.Builder builder = new Notification.Builder(this, ONGOING_CHANNEL)
-                .setSmallIcon(R.drawable.ic_voice).setColor(0xFF136B50)
+                .setSmallIcon(R.drawable.ic_call_active).setColor(0xFF136B50)
+                .setSubText("CloseCells · Görüşmeye dön").setAutoCancel(false)
                 .setContentTitle(name).setContentText(label).setContentIntent(show)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_CALL).setOngoing(true);

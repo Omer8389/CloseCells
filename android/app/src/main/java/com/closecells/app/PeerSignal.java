@@ -39,8 +39,12 @@ final class PeerSignal {
     }
 
     static List<String> encode(String type, String session, String sdp, int maxParts) throws IOException {
+        return encode(type, session, sdp, maxParts, MAX_SDP);
+    }
+
+    static List<String> encode(String type, String session, String sdp, int maxParts, int maxBytes) throws IOException {
         byte[] plain = sdp.getBytes(StandardCharsets.UTF_8);
-        if (plain.length > MAX_SDP) throw new IOException("ICE description is too large");
+        if (plain.length > maxBytes) throw new IOException("ICE description is too large");
         ByteArrayOutputStream compressed = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) {
             gzip.write(plain);
@@ -75,13 +79,17 @@ final class PeerSignal {
     }
 
     static String decode(String[] parts) throws IOException {
+        return decode(parts, MAX_SDP);
+    }
+
+    static String decode(String[] parts, int maxBytes) throws IOException {
         byte[] compressed = Base64.getUrlDecoder().decode(String.join("", parts));
         try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(compressed));
              ByteArrayOutputStream plain = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[512];
             int size;
             while ((size = gzip.read(buffer)) != -1) {
-                if (plain.size() + size > MAX_SDP) throw new IOException("ICE description is too large");
+                if (plain.size() + size > maxBytes) throw new IOException("ICE description is too large");
                 plain.write(buffer, 0, size);
             }
             return new String(plain.toByteArray(), StandardCharsets.UTF_8);

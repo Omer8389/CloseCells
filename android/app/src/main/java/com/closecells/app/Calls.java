@@ -67,6 +67,8 @@ final class Calls {
         boolean missed;
         boolean screenSharing;
         boolean remoteScreenSharing;
+        boolean dualVideo;
+        boolean remoteCameraHidden;
         int screenUpdates;
         int remoteScreenUpdate;
         CallMedia media;
@@ -118,7 +120,7 @@ final class Calls {
         if (current != null) return null;
         Call call = new Call(UUID.randomUUID().toString(), peer, video, true, direct);
         route.prepareCapture(call);
-        if (!send(call, video ? "v" : "r", "1")) {
+        if (!send(call, video ? "v" : "r", video ? "2" : "1")) {
             route.releaseCapture();
             return null;
         }
@@ -138,7 +140,7 @@ final class Calls {
             finish(call, "f", "Arama hizmeti başlatılamadı. CloseCells açıkken tekrar dene.");
             return;
         }
-        if (send(call, "y", "1")) connect(call);
+        if (send(call, "y", call.dualVideo ? "2" : "1")) connect(call);
         else finish(call, "f", directError(call));
     }
 
@@ -168,7 +170,7 @@ final class Calls {
         if (call != null && (!call.peer.equals(peer) || call.direct != direct)) return;
         if ("r".equals(signal.type) || "v".equals(signal.type)) {
             if (call == null && sentAt > System.currentTimeMillis() - RING_MS) {
-                incoming(peer, signal.id, "v".equals(signal.type), direct, now);
+                incoming(peer, signal.id, "v".equals(signal.type), signal.payload, direct, now);
             }
             return;
         }
@@ -182,6 +184,7 @@ final class Calls {
             if (update > call.remoteScreenUpdate && ("1".equals(signal.payload) || "0".equals(signal.payload))) {
                 call.remoteScreenUpdate = update;
                 call.remoteScreenSharing = "1".equals(signal.payload);
+                if (!call.remoteScreenSharing) call.remoteCameraHidden = false;
                 notifyChange(call, "");
             }
             return;
@@ -203,6 +206,7 @@ final class Calls {
                 break;
             case "y":
                 if (call.outgoing && call.stage == Stage.RINGING) {
+                    call.dualVideo = CallSignal.dualVideo(call.video, signal.payload);
                     connect(call);
                     if (startMedia(call)) mediaAction(call, () -> call.media.createOffer());
                 }
@@ -221,7 +225,7 @@ final class Calls {
                 break;
             default:
                 if (call.stage != Stage.RINGING) {
-                    CallSignal.Candidate candidate = CallSignal.Candidate.read(signal.payload);
+                    CallSignal.Candidate candidate = CallSignal.Candidate.read(signal.payload, call.dualVideo);
                     if (call.direct && candidate.sdp.endsWith(" typ relay")) return;
                     if (call.media != null) mediaAction(call, () -> call.media.addCandidate(candidate));
                     else if (call.early.size() < MAX_CANDIDATES) call.early.add(candidate);
@@ -229,10 +233,11 @@ final class Calls {
         }
     }
 
-    private void incoming(String peer, String id, boolean video, boolean direct, long now) {
+    private void incoming(String peer, String id, boolean video, String capability, boolean direct, long now) {
         ended.values().removeIf(expires -> expires <= now);
         if (ended.containsKey(key(peer, id))) return;
         Call call = new Call(id, peer, video, false, direct);
+        call.dualVideo = CallSignal.dualVideo(video, capability);
         if (current != null) {
             send(call, "b", "1");
             rememberEnded(peer, id, now);
@@ -296,7 +301,7 @@ final class Calls {
             @Override public void failed(String reason) { finish(call, "f", reason); }
         });
         return mediaAction(call, () -> {
-            call.media.start(call.direct ? null : route.turnServer());
+            call.media.start(call.direct ? null : route.turnServer(), call.dualVideo);
             for (CallSignal.Candidate candidate : call.early) call.media.addCandidate(candidate);
             call.early.clear();
             notifyChange(call, "");
@@ -342,9 +347,9 @@ final class Calls {
         }
     }
 
-    void showVideo(String id, VideoSink local, VideoSink remote) {
+    void showVideo(String id, VideoSink local, VideoSink remote, VideoSink display) {
         Call call = matching(id);
-        if (call != null && call.media != null) call.media.showVideo(local, remote);
+        if (call != null && call.media != null) call.media.showVideo(local, remote, display);
     }
 
     boolean startScreenShare(String id, Intent permission) {
@@ -435,7 +440,7 @@ final class Calls {
         rememberEnded(call.peer, call.id, SystemClock.elapsedRealtime());
         if (signal != null) send(call, signal, payload);
         try {
-            if (call.media != null) call.media.showVideo(null, null);
+            if (call.media != null) call.media.showVideo(null, null, null);
         } catch (RuntimeException failure) {
             Log.w(TAG, "Could not detach call video", failure);
         }

@@ -120,6 +120,7 @@ async function exchange(oneCandidateFrom, frame, {
 }
 
 (async () => {
+    await require("./screen-camera.cjs")();
     await exchange("offer", "demo-frame");
     await exchange("answer", "demo-frame");
     await exchange("offer", "manual-frame", {manual: true});

@@ -2,6 +2,8 @@ package com.closecells.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.PictureInPictureParams;
 import android.app.RemoteAction;
@@ -19,8 +21,7 @@ import android.os.Bundle;
 import android.util.Rational;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
+import android.provider.Settings;
 import android.view.WindowManager;
 import android.widget.Chronometer;
 import android.widget.Button;
@@ -54,7 +55,8 @@ public final class CallActivity extends Activity {
     private ImageButton shortcut;
     private LinearLayout shortcutMenu;
     private Button share;
-    private boolean openHomeOnPictureInPictureEntry;
+    private Button notificationSettings;
+    private boolean leavingForProjection;
     private boolean answerOnFocus;
     private boolean incomingScreen;
     private boolean answerAttempted;
@@ -117,6 +119,8 @@ public final class CallActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        updateNotificationWarning();
+        MessageService.refreshCallNotification(id);
         Calls.Call call = MessageService.currentCall();
         if (call != null && call.id.equals(id) && call.media != null && call.media.camera() != null) {
             call.media.camera().resumeIfNeeded();
@@ -127,37 +131,28 @@ public final class CallActivity extends Activity {
         super.onUserLeaveHint();
         if (Build.VERSION.SDK_INT >= 31 || isFinishing() || isInPictureInPictureMode()) return;
         Calls.Call call = MessageService.currentCall();
-        if (canMinimizeVideo(call)) enterSmallCallWindow(call, false);
+        if (canMinimizeVideo(call)) enterSmallCallWindow(call);
     }
 
     @Override protected void onStop() {
-        openHomeOnPictureInPictureEntry = false;
         closeShortcuts();
         duration.stop();
         releaseVideo();
         MessageService.detachCallScreen(this, id);
-        if (isFinishing() && !isChangingConfigurations()) MessageService.stopScreenShare(id);
         super.onStop();
     }
 
     @Override public void onPictureInPictureModeChanged(boolean inPictureInPicture, Configuration configuration) {
         super.onPictureInPictureModeChanged(inPictureInPicture, configuration);
+        if (videoScreen != null) videoScreen.showPictureInPicture(inPictureInPicture);
         closeShortcuts();
-        if (videoScreen != null) {
-            videoScreen.showPictureInPicture(inPictureInPicture);
-            setVideoFullscreen(!inPictureInPicture);
-        }
-        boolean openHome = openHomeOnPictureInPictureEntry && inPictureInPicture;
-        openHomeOnPictureInPictureEntry = false;
-        if (openHome) openPhoneHome();
+        updateNotificationWarning();
+        if (inPictureInPicture) MessageService.refreshCallNotification(id);
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            if (videoScreen != null && !isInPictureInPictureMode()) setVideoFullscreen(true);
-            answerIfRequested();
-        }
+        if (hasFocus) answerIfRequested();
     }
 
     private void answerIfRequested() {
@@ -220,8 +215,38 @@ public final class CallActivity extends Activity {
         standardScreen = root;
         content = new FrameLayout(this);
         content.addView(standardScreen, new FrameLayout.LayoutParams(-1, -1));
+        notificationSettings = shortcutButton("Görüşme bildirimini aç", this::openNotificationSettings);
+        notificationSettings.setVisibility(View.GONE);
+        notificationSettings.setBackground(CallControls.ripple(this, 0xF07B4106, 18));
+        FrameLayout.LayoutParams warning = new FrameLayout.LayoutParams(-2, dp(48),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        warning.bottomMargin = dp(102);
+        content.addView(notificationSettings, warning);
         createShortcuts();
         setContentView(content);
+    }
+
+    private void updateNotificationWarning() {
+        Calls.Call call = MessageService.currentCall();
+        boolean active = !ended && !isInPictureInPictureMode() && !controlsHidden() && call != null
+                && call.id.equals(id) && call.connectedAt >= 0;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        NotificationChannel channel = manager.getNotificationChannel(MessageService.ONGOING_CHANNEL);
+        boolean blocked = !manager.areNotificationsEnabled() || (channel != null
+                && channel.getImportance() <= NotificationManager.IMPORTANCE_MIN);
+        notificationSettings.setVisibility(active && blocked ? View.VISIBLE : View.GONE);
+    }
+
+    private void openNotificationSettings() {
+        boolean appEnabled = getSystemService(NotificationManager.class).areNotificationsEnabled();
+        Intent settings = new Intent(appEnabled ? Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
+                : Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        if (appEnabled) settings.putExtra(Settings.EXTRA_CHANNEL_ID, MessageService.ONGOING_CHANNEL);
+        try {
+            startActivity(settings);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            new FirstRunPermissions(this, getSharedPreferences("closecells", MODE_PRIVATE)).openAppSettings();
+        }
     }
 
     private void createShortcuts() {
@@ -276,20 +301,18 @@ public final class CallActivity extends Activity {
             openPhoneHome();
             return;
         }
-        if (enterSmallCallWindow(call, true)) return;
         shortcut.setVisibility(View.GONE);
         shortcutMenu.setVisibility(View.VISIBLE);
     }
 
     private boolean canMinimizeVideo(Calls.Call call) {
         return call != null && call.id.equals(id) && call.video && call.connectedAt >= 0
-                && videoScreen != null && !ended && !isFinishing()
+                && videoScreen != null && !ended && !isFinishing() && !call.screenSharing && !leavingForProjection
                 && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
     }
 
-    private boolean enterSmallCallWindow(Calls.Call call, boolean showHome) {
+    private boolean enterSmallCallWindow(Calls.Call call) {
         if (!canMinimizeVideo(call) || isInPictureInPictureMode()) return false;
-        openHomeOnPictureInPictureEntry = showHome;
         shortcut.setVisibility(View.GONE);
         videoScreen.showPictureInPicture(true);
         try {
@@ -297,14 +320,16 @@ public final class CallActivity extends Activity {
         } catch (RuntimeException unavailable) {
             // The user or the system can disable PiP. The call remains in the service.
         }
-        openHomeOnPictureInPictureEntry = false;
         if (videoScreen != null) videoScreen.showPictureInPicture(false);
         closeShortcuts();
         return false;
     }
 
     private void updateSmallWindow(Calls.Call call) {
-        if (!canMinimizeVideo(call)) return;
+        if (!canMinimizeVideo(call)) {
+            disableAutoEntry();
+            return;
+        }
         try {
             setPictureInPictureParams(pictureInPictureParams(call));
         } catch (RuntimeException unavailable) {
@@ -340,14 +365,22 @@ public final class CallActivity extends Activity {
     void closeSmallCallWindow(String callId) {
         if (!isSmallCallWindow(callId)) return;
         finish();
-        MessageService.stopScreenShare(callId);
     }
+
+    void dismissForProjection(String callId) {
+        if (!callId.equals(id)) return;
+        leavingForProjection = true;
+        disableAutoEntry();
+        finishAndRemoveTask();
+    }
+
+    private boolean controlsHidden() { return videoScreen != null && videoScreen.controlsHidden(); }
 
     private void closeShortcuts() {
         shortcutMenu.setVisibility(View.GONE);
         Calls.Call call = MessageService.currentCall();
         boolean connected = !ended && call != null && call.id.equals(id) && call.connectedAt >= 0;
-        shortcut.setVisibility(connected && !isInPictureInPictureMode() ? View.VISIBLE : View.GONE);
+        shortcut.setVisibility(connected && !isInPictureInPictureMode() && !controlsHidden() ? View.VISIBLE : View.GONE);
     }
 
     private void openPhoneHome() {
@@ -372,7 +405,10 @@ public final class CallActivity extends Activity {
             MessageService.stopScreenShare(id);
             return;
         }
-        if (call.stage == Calls.Stage.CONNECTED) startActivity(ScreenSharePermissionActivity.intent(this, id));
+        if (call.stage != Calls.Stage.CONNECTED) return;
+        leavingForProjection = true;
+        disableAutoEntry();
+        startActivity(ScreenSharePermissionActivity.intent(this, id));
     }
 
     private static String screenShareLabel(Calls.Call call) {
@@ -398,19 +434,20 @@ public final class CallActivity extends Activity {
             default: detail = "Bağlandı";
         }
         boolean connected = call.connectedAt >= 0;
+        if (videoScreen != null) videoScreen.showRemoteScreen(call.remoteScreenSharing);
+        updateNotificationWarning();
         boolean inSmallWindow = isInPictureInPictureMode();
-        shortcut.setVisibility(connected && !inSmallWindow && shortcutMenu.getVisibility() != View.VISIBLE
+        shortcut.setVisibility(connected && !inSmallWindow && !controlsHidden() && shortcutMenu.getVisibility() != View.VISIBLE
                 ? View.VISIBLE : View.GONE);
         share.setEnabled(call.screenSharing || call.stage == Calls.Stage.CONNECTED);
         share.setText(screenShareLabel(call));
         if (call.video && call.media != null && call.media.eglContext() != null) {
-            if (videoScreen == null) createVideo(call.media);
-            if (call.screenSharing) detail += " · Ekranın paylaşılıyor";
+            protectSharedWindow(call.screenSharing);
+            if (videoScreen == null) createVideo(call);
+            if (call.screenSharing) detail += " · Paylaşım duraklatıldı. Başka ekrana geçince devam eder.";
             else if (call.remoteScreenSharing) detail += " · Karşı taraf ekranını paylaşıyor";
             videoScreen.showCall(name, detail, call.connectedAt, connectionLabel(call));
-            videoScreen.showRemoteScreen(call.remoteScreenSharing);
             videoScreen.showControls(call.muted);
-            protectSharedWindow(call.screenSharing);
             updateSmallWindow(call);
             return;
         }
@@ -526,7 +563,7 @@ public final class CallActivity extends Activity {
             finish();
             return;
         }
-        if (call.video && enterSmallCallWindow(call, false)) return;
+        if (call.video && enterSmallCallWindow(call)) return;
         if (!moveTaskToBack(true)) openPhoneHome();
     }
 
@@ -547,6 +584,7 @@ public final class CallActivity extends Activity {
 
     private void endScreen(String reason) {
         ended = true;
+        notificationSettings.setVisibility(View.GONE);
         disableAutoEntry();
         protectSharedWindow(false);
         closeShortcuts();
@@ -561,15 +599,21 @@ public final class CallActivity extends Activity {
         finishedControls.setVisibility(View.VISIBLE);
     }
 
-    private void createVideo(CallMedia media) {
+    private void createVideo(Calls.Call call) {
         String videoCallId = id;
-        videoScreen = new VideoCallView(this, media, () -> MessageService.muteCall(videoCallId), this::hangUp,
-                (local, remote) -> MessageService.showCallVideo(videoCallId, local, remote));
+        videoScreen = new VideoCallView(this, call, () -> MessageService.muteCall(videoCallId), this::hangUp,
+                (local, remote, display) -> MessageService.showCallVideo(videoCallId, local, remote, display));
+        videoScreen.setOnClickListener(view -> {
+            if (!call.remoteScreenSharing || isInPictureInPictureMode()) return;
+            videoScreen.showOverlays(controlsHidden());
+            closeShortcuts();
+            updateNotificationWarning();
+        });
         duration.stop();
         standardScreen.setVisibility(View.GONE);
         content.addView(videoScreen, 1, new FrameLayout.LayoutParams(-1, -1));
+        videoScreen.showRemoteScreen(call.remoteScreenSharing);
         videoScreen.showPictureInPicture(isInPictureInPictureMode());
-        setVideoFullscreen(!isInPictureInPictureMode());
         videoScreen.bindVideo();
     }
 
@@ -578,33 +622,14 @@ public final class CallActivity extends Activity {
         if (previous == null) return;
         videoScreen = null;
         try {
-            MessageService.showCallVideo(id, null, null);
+            MessageService.showCallVideo(id, null, null, null);
         } finally {
             try {
                 previous.release();
             } finally {
                 content.removeView(previous);
                 standardScreen.setVisibility(View.VISIBLE);
-                setVideoFullscreen(false);
             }
-        }
-    }
-
-    private void setVideoFullscreen(boolean fullscreen) {
-        if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) {
-                if (fullscreen) {
-                    controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    controller.hide(WindowInsets.Type.systemBars());
-                } else {
-                    controller.show(WindowInsets.Type.systemBars());
-                }
-            }
-        } else {
-            getWindow().getDecorView().setSystemUiVisibility(fullscreen
-                    ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY : 0);
         }
     }
 

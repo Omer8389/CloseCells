@@ -64,6 +64,12 @@ final class CallMedia implements AutoCloseable {
     private VideoTrack localVideo;
     private VideoTrack remoteVideo;
     private RtpSender videoSender;
+    private VideoSource idleSource;
+    private VideoTrack idleDisplay;
+    private RtpSender screenSender;
+    private volatile String remoteScreenMid;
+    private VideoTrack remoteDisplay;
+    private VideoSink screenSink;
     private CallScreenCapture screenCapture;
     private VideoSink localSink;
     private VideoSink remoteSink;
@@ -82,7 +88,7 @@ final class CallMedia implements AutoCloseable {
         audio = context.getSystemService(AudioManager.class);
     }
 
-    void start(PeerConnection.IceServer turn) {
+    void start(PeerConnection.IceServer turn, boolean dualVideo) {
         PeerTransport.initialize(context);
         if (video) egl = EglBase.create();
         JavaAudioDeviceModule audioDevice = JavaAudioDeviceModule.builder(context)
@@ -125,6 +131,14 @@ final class CallMedia implements AutoCloseable {
             throw new IllegalStateException("Ses kanalı açılamadı.");
         }
         if (video) startCamera();
+        if (video && dualVideo) {
+            // Reserve the second video section before offer/answer. No projection or
+            // display frames exist until the user grants MediaProjection permission.
+            idleSource = factory.createVideoSource(true);
+            idleDisplay = factory.createVideoTrack("closecells-screen", idleSource);
+            screenSender = connection.addTrack(idleDisplay, Collections.singletonList("closecells-display"));
+            if (screenSender == null) throw new IllegalStateException("Ekran kanalı açılamadı.");
+        }
     }
 
     private void microphoneFailed() {
@@ -153,7 +167,8 @@ final class CallMedia implements AutoCloseable {
         CallScreenCapture capture = new CallScreenCapture(context, main, factory, egl.getEglBaseContext(),
                 listener::screenCaptureStopped);
         try {
-            if (!videoSender.setTrack(capture.start(permission), false)) {
+            RtpSender target = screenSender != null ? screenSender : videoSender;
+            if (!target.setTrack(capture.start(permission), false)) {
                 throw new IllegalStateException("Screen track could not be selected");
             }
             screenCapture = capture;
@@ -163,13 +178,18 @@ final class CallMedia implements AutoCloseable {
         }
     }
 
+    void pauseDisplay(boolean paused) {
+        if (screenCapture != null) screenCapture.pause(paused);
+    }
+
     void stopScreenShare() {
         CallScreenCapture capture = screenCapture;
         if (capture == null) return;
         screenCapture = null;
         try {
-            if (!videoSender.setTrack(localVideo, false)) {
-                throw new IllegalStateException("Camera track could not be restored");
+            RtpSender target = screenSender != null ? screenSender : videoSender;
+            if (!target.setTrack(screenSender != null ? idleDisplay : localVideo, false)) {
+                throw new IllegalStateException("Video track could not be restored");
             }
         } finally {
             capture.close();
@@ -183,7 +203,8 @@ final class CallMedia implements AutoCloseable {
     void setRemote(String type, String description) throws IOException {
         SessionDescription.Type sdpType = "o".equals(type)
                 ? SessionDescription.Type.OFFER : SessionDescription.Type.ANSWER;
-        String clean = CallSignal.description(description, video);
+        String clean = CallSignal.description(description, video, screenSender != null);
+        if (screenSender != null) remoteScreenMid = CallSignal.screenMid(clean);
         connection.setRemoteDescription(new DescriptionEvents() {
             @Override public void onSetSuccess() {
                 dispatch(() -> {
@@ -205,7 +226,8 @@ final class CallMedia implements AutoCloseable {
                     @Override public void onSetSuccess() {
                         dispatch(() -> {
                             try {
-                                listener.description(type, CallSignal.description(description.description, video));
+                                listener.description(type, CallSignal.description(description.description, video,
+                                        screenSender != null));
                             } catch (IOException invalid) {
                                 listener.failed("Arama bağlantı bilgisi oluşturulamadı.");
                             }
@@ -229,13 +251,16 @@ final class CallMedia implements AutoCloseable {
         return egl == null ? null : egl.getEglBaseContext();
     }
 
-    void showVideo(VideoSink local, VideoSink remote) {
-        if (localVideo != null && localSink != null) localVideo.removeSink(localSink);
-        if (remoteVideo != null && remoteSink != null) remoteVideo.removeSink(remoteSink);
+    void showVideo(VideoSink local, VideoSink remote, VideoSink display) {
+        if (localVideo != null && localSink != null && localSink != local) localVideo.removeSink(localSink);
+        if (remoteVideo != null && remoteSink != null && remoteSink != remote) remoteVideo.removeSink(remoteSink);
+        if (remoteDisplay != null && screenSink != null && screenSink != display) remoteDisplay.removeSink(screenSink);
+        if (localVideo != null && local != null && localSink != local) localVideo.addSink(local);
+        if (remoteVideo != null && remote != null && remoteSink != remote) remoteVideo.addSink(remote);
+        if (remoteDisplay != null && display != null && screenSink != display) remoteDisplay.addSink(display);
         localSink = local;
         remoteSink = remote;
-        if (localVideo != null && localSink != null) localVideo.addSink(localSink);
-        if (remoteVideo != null && remoteSink != null) remoteVideo.addSink(remoteSink);
+        screenSink = display;
     }
 
     void mute(boolean muted) {
@@ -281,13 +306,15 @@ final class CallMedia implements AutoCloseable {
             Log.w("CloseCellsCalls", "Could not restore the video sender while ending the call", failure);
         }
         try {
-            showVideo(null, null);
+            showVideo(null, null, null);
             if (connection != null) connection.dispose();
             if (audioTrack != null) audioTrack.dispose();
             if (audioSource != null) audioSource.dispose();
             if (camera != null) camera.close();
             if (localVideo != null) localVideo.dispose();
             if (videoSource != null) videoSource.dispose();
+            if (idleDisplay != null) idleDisplay.dispose();
+            if (idleSource != null) idleSource.dispose();
             if (texture != null) texture.dispose();
             if (factory != null) factory.dispose();
             if (egl != null) egl.release();
@@ -315,7 +342,7 @@ final class CallMedia implements AutoCloseable {
         @Override public void onIceCandidate(IceCandidate candidate) {
             String sdp = PeerSignal.callCandidate(candidate.sdp);
             if (sdp != null && PeerSignal.validMid(candidate.sdpMid)
-                    && candidate.sdpMLineIndex >= 0 && candidate.sdpMLineIndex <= 1) {
+                    && candidate.sdpMLineIndex >= 0 && candidate.sdpMLineIndex <= (screenSender == null ? 1 : 2)) {
                 dispatch(() -> listener.candidate(candidate.sdpMid + "\n" + candidate.sdpMLineIndex + "\n" + sdp));
             }
         }
@@ -341,7 +368,17 @@ final class CallMedia implements AutoCloseable {
         @Override public void onTrack(RtpTransceiver transceiver) {
             MediaStreamTrack track = transceiver.getReceiver().track();
             if (track instanceof VideoTrack) {
+                // Track callbacks may arrive in either order. The negotiated MID is stable across replaceTrack.
+                String mid = transceiver.getMid();
+                boolean display = remoteScreenMid != null && (remoteScreenMid.equals(mid)
+                        || (mid == null && "closecells-screen".equals(track.id())));
                 dispatch(() -> {
+                    if (display) {
+                        if (remoteDisplay != null && screenSink != null) remoteDisplay.removeSink(screenSink);
+                        remoteDisplay = (VideoTrack) track;
+                        if (screenSink != null) remoteDisplay.addSink(screenSink);
+                        return;
+                    }
                     if (remoteVideo != null && remoteSink != null) remoteVideo.removeSink(remoteSink);
                     remoteVideo = (VideoTrack) track;
                     if (remoteSink != null) remoteVideo.addSink(remoteSink);

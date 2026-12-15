@@ -11,15 +11,31 @@ final class CallSignal {
     private static final String TYPES = "[rvybefoa]|i[0-9]{1,2}|s[1-9][0-9]{0,8}";
     private static final int MAX_PARTS = 48;
     private static final int MAX_PACKETS = 96;
+    // Two video sections repeat the codec list, but compress into the same bounded frame queue.
+    private static final int MAX_CALL_SDP = 48_000;
+
+    static boolean dualVideo(boolean video, String capability) {
+        return video && "2".equals(capability);
+    }
+
+    private static boolean isDescription(String type) {
+        return "o".equals(type) || "a".equals(type);
+    }
 
     static List<String> encode(String type, String id, String payload) throws IOException {
-        List<String> parts = PeerSignal.encode(type, id, payload, MAX_PARTS);
+        List<String> parts = isDescription(type)
+                ? PeerSignal.encode(type, id, payload, MAX_PARTS, MAX_CALL_SDP)
+                : PeerSignal.encode(type, id, payload, MAX_PARTS);
         List<String> frames = new ArrayList<>(parts.size());
         for (String part : parts) frames.add(PREFIX + part);
         return frames;
     }
 
     static String description(String sdp, boolean video) throws IOException {
+        return description(sdp, video, false);
+    }
+
+    static String description(String sdp, boolean video, boolean dual) throws IOException {
         StringBuilder result = new StringBuilder();
         int audio = 0;
         int cameras = 0;
@@ -41,8 +57,24 @@ final class CallSignal {
             }
             result.append(line).append("\r\n");
         }
-        if (audio != 1 || cameras != (video ? 1 : 0)) throw new IOException("Arama türü eşleşmedi.");
+        if (audio != 1 || cameras != (!video ? 0 : dual ? 2 : 1)) throw new IOException("Arama türü eşleşmedi.");
         return result.toString();
+    }
+
+    static String screenMid(String description) throws IOException {
+        int videos = 0;
+        boolean screen = false;
+        for (String line : description.split("\\r?\\n")) {
+            if (line.startsWith("m=")) {
+                boolean video = line.startsWith("m=video ");
+                if (video) videos++;
+                screen = video && videos == 2;
+            }
+            if (screen && line.startsWith("a=mid:") && PeerSignal.validMid(line.substring(6))) {
+                return line.substring(6);
+            }
+        }
+        throw new IOException("Ekran kanalının kimliği eksik.");
     }
 
     static final class Candidate {
@@ -57,9 +89,13 @@ final class CallSignal {
         }
 
         static Candidate read(String payload) throws IOException {
+            return read(payload, false);
+        }
+
+        static Candidate read(String payload, boolean dual) throws IOException {
             String[] fields = payload.split("\\n", 3);
             if (fields.length != 3 || !PeerSignal.validMid(fields[0])
-                    || !fields[1].matches("[01]")) throw new IOException("Geçersiz ICE kanalı.");
+                    || !fields[1].matches(dual ? "[012]" : "[01]")) throw new IOException("Geçersiz ICE kanalı.");
             String candidate = PeerSignal.callCandidate(fields[2]);
             if (candidate == null) throw new IOException("Geçersiz ICE adresi.");
             return new Candidate(fields[0], Integer.parseInt(fields[1]), candidate);
@@ -104,7 +140,8 @@ final class CallSignal {
             partial.remove(key);
             if (completed.size() >= 256) completed.remove(completed.keySet().iterator().next());
             completed.put(key, now + PeerSignal.LIFETIME);
-            return new Packet(part.type, part.session, PeerSignal.decode(packet.parts));
+            return new Packet(part.type, part.session, isDescription(part.type)
+                    ? PeerSignal.decode(packet.parts, MAX_CALL_SDP) : PeerSignal.decode(packet.parts));
         }
     }
 

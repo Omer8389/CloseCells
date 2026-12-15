@@ -33,6 +33,12 @@ public final class ScreenSharePermissionActivity extends Activity {
             return;
         }
         if (state != null) return;
+        // The whole display includes PiP. Remove it before the system consent
+        // prompt so neither a reflection nor a protected black tile is recorded.
+        if (!MessageService.prepareScreenShare(getIntent().getStringExtra(CallActivity.ID), fromSmallWindow())) {
+            finish();
+            return;
+        }
         MediaProjectionManager projection = getSystemService(MediaProjectionManager.class);
         if (projection != null) {
             try {
@@ -43,6 +49,7 @@ public final class ScreenSharePermissionActivity extends Activity {
             }
         }
         Toast.makeText(this, "Ekran paylaşımı açılamadı.", Toast.LENGTH_SHORT).show();
+        returnToCall();
         finish();
     }
 
@@ -53,19 +60,26 @@ public final class ScreenSharePermissionActivity extends Activity {
             String callId = getIntent().getStringExtra(CallActivity.ID);
             if (!MessageService.startScreenShare(callId, data)) {
                 Toast.makeText(this, "Ekran paylaşımı başlatılamadı.", Toast.LENGTH_SHORT).show();
+                returnToCall();
             } else if (!fromSmallWindow()) {
                 CallActivity.showPhoneHome(this);
             }
-        }
+        } else returnToCall();
         finish();
+    }
+
+    private void returnToCall() {
+        Calls.Call call = MessageService.currentCall();
+        if (call != null && call.id.equals(getIntent().getStringExtra(CallActivity.ID))) {
+            startActivity(CallActivity.intent(this, call.id, false));
+        }
     }
 
     private boolean canStartSharing() {
         Calls.Call call = MessageService.currentCall();
         String callId = getIntent().getStringExtra(CallActivity.ID);
         return call != null && call.id.equals(callId) && call.video && !call.screenSharing
-                && call.stage == Calls.Stage.CONNECTED
-                && (!fromSmallWindow() || MessageService.isSmallCallWindow(callId));
+                && call.stage == Calls.Stage.CONNECTED;
     }
 
     private boolean fromSmallWindow() {

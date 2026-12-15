@@ -20,14 +20,15 @@ import org.webrtc.SurfaceViewRenderer;
 import org.webrtc.VideoSink;
 
 import java.util.Locale;
-import java.util.function.BiConsumer;
 
 final class VideoCallView extends FrameLayout {
     private static final Locale TURKISH = Locale.forLanguageTag("tr-TR");
 
     private final SurfaceViewRenderer fullVideo;
     private final SurfaceViewRenderer previewVideo;
-    private final BiConsumer<VideoSink, VideoSink> videoSinks;
+    interface Sinks { void accept(VideoSink local, VideoSink remoteCamera, VideoSink display); }
+    private final Sinks videoSinks;
+    private final Calls.Call call;
     private final CallCamera camera;
     private final CallAudioOutput audio;
     private final LinearLayout top;
@@ -38,6 +39,10 @@ final class VideoCallView extends FrameLayout {
     private final TextView lens;
     private final CallControls controls;
     private final LinearLayout previewColumn;
+    private final FrameLayout preview;
+    private final Button hideCamera;
+    private final Button showCamera;
+    private VideoSink cameraPreview;
     private final LinearLayout zoomControls;
     private final TextView zoomValue;
     private final Button zoomOut;
@@ -45,12 +50,14 @@ final class VideoCallView extends FrameLayout {
     private boolean localFullscreen;
     private boolean remoteScreen;
     private boolean pictureInPicture;
+    private boolean controlsHidden;
     private float previewX = Float.NaN;
     private float previewY;
 
-    VideoCallView(Context context, CallMedia media, Runnable mute, Runnable hangUp,
-                  BiConsumer<VideoSink, VideoSink> videoSinks) {
+    VideoCallView(Context context, Calls.Call call, Runnable mute, Runnable hangUp, Sinks videoSinks) {
         super(context);
+        this.call = call;
+        CallMedia media = call.media;
         setBackgroundColor(Color.BLACK);
         camera = media.camera();
         audio = media.audioOutput();
@@ -98,7 +105,7 @@ final class VideoCallView extends FrameLayout {
         previewPosition.topMargin = dp(16);
         previewPosition.rightMargin = dp(14);
         addView(previewColumn, previewPosition);
-        FrameLayout preview = new FrameLayout(context);
+        preview = new FrameLayout(context);
         preview.setBackground(CallControls.surface(context, 0xD913252A, 5));
         preview.setPadding(dp(2), dp(2), dp(2), dp(2));
         preview.addView(previewVideo, new LayoutParams(-1, -1));
@@ -110,6 +117,13 @@ final class VideoCallView extends FrameLayout {
         lens.setBackgroundColor(0xB313252A);
         preview.addView(lens, new LayoutParams(-1, dp(25), Gravity.BOTTOM));
         previewColumn.addView(preview, new LinearLayout.LayoutParams(-1, dp(124)));
+        hideCamera = previewAction("×", "Paylaşanın kamerasını gizle", true);
+        preview.addView(hideCamera, new LayoutParams(dp(44), dp(44), Gravity.TOP | Gravity.RIGHT));
+        showCamera = previewAction("Kamerayı göster", "Paylaşanın kamerasını göster", false);
+        LayoutParams restore = new LayoutParams(dp(126), dp(48), Gravity.TOP | Gravity.RIGHT);
+        restore.topMargin = dp(16);
+        restore.rightMargin = dp(14);
+        addView(showCamera, restore);
 
         zoomControls = new LinearLayout(context);
         zoomControls.setGravity(Gravity.CENTER);
@@ -150,7 +164,7 @@ final class VideoCallView extends FrameLayout {
         controls.showCamera(camera.canSwitch(), front ? "Arka kameraya geç" : "Ön kameraya geç");
         controls.showAudio(audio.isSpeakerOn(), muted);
 
-        boolean canZoom = camera.canZoom();
+        boolean canZoom = !remoteScreen && camera.canZoom();
         zoomControls.setVisibility(canZoom ? VISIBLE : GONE);
         if (canZoom) {
             int zoom = camera.zoomLevel();
@@ -162,19 +176,59 @@ final class VideoCallView extends FrameLayout {
         }
     }
 
+    private Button previewAction(String text, String description, boolean hide) {
+        Button button = new Button(getContext());
+        button.setAllCaps(false);
+        button.setText(text);
+        button.setTextSize(hide ? 26 : 13);
+        button.setPadding(0, 0, 0, 0);
+        button.setTextColor(Color.WHITE);
+        button.setBackground(CallControls.ripple(getContext(), 0xE613352D, 22));
+        button.setVisibility(GONE);
+        CallControls.describe(button, description);
+        button.setOnClickListener(view -> {
+            if (!remoteScreen || !call.dualVideo || pictureInPicture) return;
+            call.remoteCameraHidden = hide;
+            previewVideo.clearImage();
+            bindVideo();
+        });
+        return button;
+    }
+
     void bindVideo() {
-        // Keep the renderers in their existing layers when exchanging the two video tracks.
-        if (pictureInPicture || remoteScreen) videoSinks.accept(null, fullVideo);
-        else videoSinks.accept(localFullscreen ? fullVideo : previewVideo, localFullscreen ? previewVideo : fullVideo);
+        boolean separateCamera = remoteScreen && call.dualVideo;
+        boolean canToggle = separateCamera && !pictureInPicture;
+        hideCamera.setVisibility(canToggle && !call.remoteCameraHidden ? VISIBLE : GONE);
+        showCamera.setVisibility(canToggle && !controlsHidden && call.remoteCameraHidden ? VISIBLE : GONE);
+        if (canToggle && !call.remoteCameraHidden) {
+            if (cameraPreview == null) {
+                // A disabled or delayed camera should not cover the screen with an empty surface.
+                previewColumn.setVisibility(INVISIBLE);
+                cameraPreview = new VideoSink() {
+                    private boolean waiting = true;
+                    @Override public void onFrame(org.webrtc.VideoFrame frame) {
+                        if (waiting) {
+                            waiting = false;
+                            post(() -> { if (cameraPreview == this) previewColumn.setVisibility(VISIBLE); });
+                        }
+                        previewVideo.onFrame(frame);
+                    }
+                };
+            }
+        } else {
+            cameraPreview = null;
+            previewColumn.setVisibility(pictureInPicture || remoteScreen ? GONE : VISIBLE);
+        }
+        if (separateCamera) videoSinks.accept(null, cameraPreview, fullVideo);
+        else if (pictureInPicture || remoteScreen) videoSinks.accept(null, fullVideo, null);
+        else videoSinks.accept(localFullscreen ? fullVideo : previewVideo,
+                localFullscreen ? previewVideo : fullVideo, null);
     }
 
     void showPictureInPicture(boolean enabled) {
         if (pictureInPicture == enabled) return;
         pictureInPicture = enabled;
-        int visibility = enabled ? GONE : VISIBLE;
-        top.setVisibility(visibility);
-        previewColumn.setVisibility(enabled || remoteScreen ? GONE : VISIBLE);
-        controls.setVisibility(visibility);
+        showOverlays(!enabled);
         updateVideoSizing();
         fullVideo.clearImage();
         previewVideo.clearImage();
@@ -182,11 +236,22 @@ final class VideoCallView extends FrameLayout {
         bindVideo();
     }
 
+    boolean controlsHidden() { return controlsHidden; }
+
+    void showOverlays(boolean visible) {
+        controlsHidden = !visible;
+        top.setVisibility(visible ? VISIBLE : GONE);
+        controls.setVisibility(visible ? VISIBLE : GONE);
+        showCamera.setVisibility(visible && remoteScreen && call.dualVideo && call.remoteCameraHidden
+                ? VISIBLE : GONE);
+    }
+
     void showRemoteScreen(boolean sharing) {
         if (remoteScreen == sharing) return;
         remoteScreen = sharing;
-        // The sender still receives our camera. Locally show only the shared display.
-        previewColumn.setVisibility(pictureInPicture || sharing ? GONE : VISIBLE);
+        showOverlays(!pictureInPicture);
+        preview.setContentDescription(sharing ? "Paylaşanın kamerası. Taşımak için sürükle."
+                : "Küçük görüntü paneli. Yer değiştirmek için iki kez dokun.");
         fullVideo.clearImage();
         previewVideo.clearImage();
         updateVideoSizing();
@@ -212,6 +277,7 @@ final class VideoCallView extends FrameLayout {
     }
 
     private void swapVideo() {
+        if (remoteScreen || pictureInPicture) return;
         localFullscreen = !localFullscreen;
         updateVideoSizing();
         fullVideo.clearImage();
@@ -223,8 +289,9 @@ final class VideoCallView extends FrameLayout {
     private void showVideoLabels() {
         boolean front = camera.isFront();
         fullVideo.setMirror(!pictureInPicture && !remoteScreen && localFullscreen && front);
-        previewVideo.setMirror(!localFullscreen && front);
-        lens.setText(localFullscreen ? "Karşı taraf" : front ? "Ön kamera" : camera.isBack() ? "Arka kamera" : "Kamera");
+        previewVideo.setMirror(!remoteScreen && !localFullscreen && front);
+        lens.setText(remoteScreen ? "Paylaşan" : localFullscreen ? "Karşı taraf" :
+                front ? "Ön kamera" : camera.isBack() ? "Arka kamera" : "Kamera");
     }
 
     @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -301,6 +368,7 @@ final class VideoCallView extends FrameLayout {
     }
 
     void release() {
+        cameraPreview = null;
         duration.stop();
         try {
             previewVideo.release();
