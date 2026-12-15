@@ -56,6 +56,8 @@ public final class MessageService extends Service {
     static final String RING_CHANNEL = "closecells-incoming-calls";
     private static final int CALL_ID = 182;
     private static final int MISSED_CALL_ID = 183;
+    private static final int ONGOING_CALL_ID = 184;
+    private static final String ONGOING_CHANNEL = "closecells-ongoing-calls";
     private static final String MISSED_CALL_CHANNEL = "closecells-missed-calls";
     private static final String SERVICE_CHANNEL = "closecells-internet-service";
     private static final String MESSAGE_CHANNEL = "closecells-new-messages";
@@ -76,6 +78,7 @@ public final class MessageService extends Service {
     private Calls calls;
     private ProfileSync profiles;
     private CallActivity callScreen;
+    private Calls.Call foregroundCall;
     private boolean foregroundStarted;
     private int captureTypes;
     private final Map<String, SignalFrame> attachmentQueue = new LinkedHashMap<>();
@@ -106,6 +109,7 @@ public final class MessageService extends Service {
         void connectionModeChanged();
         boolean isChatVisible(String person);
         void incomingCall(String id);
+        void activeCallChanged();
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -191,6 +195,13 @@ public final class MessageService extends Service {
         ringing.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         ringing.setShowBadge(false);
         notifications.createNotificationChannel(ringing);
+        NotificationChannel ongoing = new NotificationChannel(
+                ONGOING_CHANNEL, "Devam eden görüşmeler", NotificationManager.IMPORTANCE_DEFAULT);
+        ongoing.setSound(null, null);
+        ongoing.enableVibration(false);
+        ongoing.setShowBadge(false);
+        ongoing.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        notifications.createNotificationChannel(ongoing);
         NotificationChannel missed = new NotificationChannel(
                 MISSED_CALL_CHANNEL, "Cevapsız aramalar", NotificationManager.IMPORTANCE_DEFAULT);
         missed.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
@@ -200,7 +211,7 @@ public final class MessageService extends Service {
             @Override public boolean signal(String peer, List<String> frames, boolean direct) {
                 return queueSignal(peer, frames, direct);
             }
-            @Override public void prepareCapture(boolean video) { setCaptureTypes(video); }
+            @Override public void prepareCapture(Calls.Call call) { startCallForeground(call); }
             @Override public void releaseCapture() { clearCaptureTypes(); }
             @Override public void screenCapture(boolean active) { updateScreenSharingType(active); }
             @Override public PeerConnection.IceServer turnServer() { return CallSettings.server(state); }
@@ -263,7 +274,7 @@ public final class MessageService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && STOP.equals(intent.getAction())) {
+        if (intent != null && STOP.equals(intent.getAction()) && calls.current() == null) {
             state.edit().putBoolean(BackgroundStartReceiver.USER_STOPPED, true).apply();
             stopSelf();
             return START_NOT_STICKY;
@@ -288,19 +299,29 @@ public final class MessageService extends Service {
     }
 
     private void updateForeground() {
-        Notification notification = serviceNotification();
+        int id = foregroundCall == null ? SERVICE_ID : ONGOING_CALL_ID;
+        Notification notification = foregroundCall == null ? serviceNotification() : ongoingNotification(foregroundCall);
         if (Build.VERSION.SDK_INT >= 29) {
             int base = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING : 0;
-            startForeground(SERVICE_ID, notification, base | captureTypes);
+            startForeground(id, notification, base | captureTypes);
         } else {
-            startForeground(SERVICE_ID, notification);
+            startForeground(id, notification);
         }
     }
 
-    private void setCaptureTypes(boolean video) {
-        if (Build.VERSION.SDK_INT < 30) return;
-        changeCaptureTypes(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                | (video ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0));
+    private void startCallForeground(Calls.Call call) {
+        foregroundCall = call;
+        if (Build.VERSION.SDK_INT >= 30) {
+            captureTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    | (call.video ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0);
+        }
+        try {
+            updateForeground();
+        } catch (RuntimeException failure) {
+            foregroundCall = null;
+            captureTypes = 0;
+            throw failure;
+        }
     }
 
     private void updateScreenSharingType(boolean active) {
@@ -322,7 +343,8 @@ public final class MessageService extends Service {
     }
 
     private void clearCaptureTypes() {
-        if (captureTypes == 0) return;
+        if (foregroundCall == null) return;
+        foregroundCall = null;
         captureTypes = 0;
         if (running == this) {
             try {
@@ -382,7 +404,13 @@ public final class MessageService extends Service {
     }
 
     static boolean startScreenShare(String id, Intent permission) {
-        return running != null && running.calls.startScreenShare(id, permission);
+        Calls.Call call = currentCall();
+        if (call == null || !call.id.equals(id) || call.screenSharing) return false;
+        CallActivity screen = running.callScreen;
+        if (screen != null) screen.protectSharedWindow(true);
+        boolean started = running.calls.startScreenShare(id, permission);
+        if (!started && screen != null) screen.protectSharedWindow(false);
+        return started;
     }
 
     static void stopScreenShare(String id) {
@@ -413,13 +441,17 @@ public final class MessageService extends Service {
             if (call.stage == Calls.Stage.ENDED) {
                 notifications.cancel(CALL_ID);
                 if (call.missed) postMissedCallNotification(call);
-            } else if (call.stage != Calls.Stage.RECONNECTING || call.screenUpdates > 0) {
-                postCallNotification(call, ringing);
+            } else if (ringing) {
+                postIncomingNotification(call);
+            } else if (foregroundCall == call) {
+                notifications.cancel(CALL_ID);
+                notifications.notify(ONGOING_CALL_ID, ongoingNotification(call));
             }
         } catch (RuntimeException failure) {
             Log.w(TAG, "Could not update call notification", failure);
         }
         if (ringing && observer != null) observer.incomingCall(call.id);
+        if (observer != null) observer.activeCallChanged();
         if (callScreen != null) callScreen.changed(call, reason);
     }
 
@@ -441,51 +473,71 @@ public final class MessageService extends Service {
         notifications.notify(call.id, MISSED_CALL_ID, missed);
     }
 
-    private void postCallNotification(Calls.Call call, boolean ringing) {
-        if (!notifications.areNotificationsEnabled()) return;
+    private PendingIntent showCall(Calls.Call call) {
+        return PendingIntent.getActivity(this, call.id.hashCode(), CallActivity.intent(this, call.id, false),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private Notification ongoingNotification(Calls.Call call) {
         String name = state.getString("contact." + call.peer, "CloseCells");
-        String label = call.screenSharing ? "Ekran paylaşımı açık" : call.video ? "Görüntülü arama" : "Sesli arama";
-        int request = call.id.hashCode();
-        PendingIntent show = PendingIntent.getActivity(this, request, CallActivity.intent(this, call.id, false),
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        PendingIntent answer = PendingIntent.getActivity(this, request, CallActivity.intent(this, call.id, true),
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        PendingIntent end = PendingIntent.getService(this, request, new Intent(this, MessageService.class)
-                .setAction(END_CALL).putExtra(CallActivity.ID, call.id), PendingIntent.FLAG_IMMUTABLE);
-        Notification.Builder builder = new Notification.Builder(this, ringing ? RING_CHANNEL : SERVICE_CHANNEL)
-                .setSmallIcon(R.drawable.ic_message_notification)
+        if (name == null || name.trim().isEmpty()) name = "CloseCells";
+        String label = call.screenSharing ? "Ekran paylaşımı açık"
+                : call.video ? "Görüntülü görüşme" : "Sesli görüşme";
+        if (call.stage == Calls.Stage.RECONNECTING) label = "Yeniden bağlanıyor…";
+        else if (call.connectedAt < 0) label = "Arama bağlanıyor…";
+        PendingIntent show = showCall(call);
+        PendingIntent end = callServiceAction(this, END_CALL, call.id);
+        Notification.Builder builder = new Notification.Builder(this, ONGOING_CHANNEL)
+                .setSmallIcon(R.drawable.ic_voice).setColor(0xFF136B50)
                 .setContentTitle(name).setContentText(label).setContentIntent(show)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
-                .setCategory(Notification.CATEGORY_CALL).setOngoing(!ringing);
-        // This notification is separate from the foreground service notification.
-        // Standard call actions work on versions that restrict Notification.CallStyle.
-        Notification.Action endAction = new Notification.Action.Builder(null,
-                ringing ? "Reddet" : "Aramayı bitir", end).build();
-        builder.addAction(endAction);
+                .setCategory(Notification.CATEGORY_CALL).setOngoing(true);
+        if (call.connectedAt >= 0) {
+            long elapsed = SystemClock.elapsedRealtime() - call.connectedAt;
+            builder.setWhen(System.currentTimeMillis() - elapsed).setUsesChronometer(true).setShowWhen(true);
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            android.app.Person person = new android.app.Person.Builder().setName(name).setImportant(true).build();
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                    .setStyle(Notification.CallStyle.forOngoingCall(person, end).setIsVideo(call.video));
+        } else {
+            builder.addAction(new Notification.Action.Builder(null, "Aramayı bitir", end).build());
+        }
+        builder.addAction(new Notification.Action.Builder(null, "Görüşmeye dön", show).build());
         if (call.screenSharing) {
             builder.addAction(new Notification.Action.Builder(null, "Paylaşımı durdur",
                     screenShareStopAction(this, call.id)).build());
         }
-        if (ringing) {
-            PendingIntent incoming = PendingIntent.getActivity(this, request, CallActivity.incomingIntent(this, call.id),
-                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-            Notification.Action answerAction = new Notification.Action.Builder(null, "Cevapla", answer).build();
-            Notification publicVersion = new Notification.Builder(this, RING_CHANNEL)
-                    .setSmallIcon(R.drawable.ic_message_notification)
-                    .setCategory(Notification.CATEGORY_CALL)
-                    .setContentTitle("CloseCells").setContentText("Gelen " + (call.video ? "görüntülü arama" : "sesli arama"))
-                    .setContentIntent(show).addAction(endAction).addAction(answerAction)
-                    .build();
-            builder.setTimeoutAfter(Calls.RING_MS).setFullScreenIntent(incoming, true)
-                    .setPublicVersion(publicVersion).addAction(answerAction);
-        } else {
-            // Cancel the incoming notification before replacing its ringtone channel.
-            notifications.cancel(CALL_ID);
-        }
+        return builder.build();
+    }
+
+    private void postIncomingNotification(Calls.Call call) {
+        if (!notifications.areNotificationsEnabled()) return;
+        String name = state.getString("contact." + call.peer, "CloseCells");
+        String label = call.video ? "Görüntülü arama" : "Sesli arama";
+        int request = call.id.hashCode();
+        PendingIntent show = showCall(call);
+        PendingIntent answer = PendingIntent.getActivity(this, request, CallActivity.intent(this, call.id, true),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent incoming = PendingIntent.getActivity(this, request, CallActivity.incomingIntent(this, call.id),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Action endAction = new Notification.Action.Builder(null, "Reddet",
+                callServiceAction(this, END_CALL, call.id)).build();
+        Notification.Action answerAction = new Notification.Action.Builder(null, "Cevapla", answer).build();
+        Notification publicVersion = new Notification.Builder(this, RING_CHANNEL)
+                .setSmallIcon(R.drawable.ic_message_notification).setCategory(Notification.CATEGORY_CALL)
+                .setContentTitle("CloseCells").setContentText("Gelen " + label)
+                .setContentIntent(show).addAction(endAction).addAction(answerAction).build();
+        Notification.Builder builder = new Notification.Builder(this, RING_CHANNEL)
+                .setSmallIcon(R.drawable.ic_message_notification)
+                .setContentTitle(name).setContentText(label).setContentIntent(show)
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_CALL).setTimeoutAfter(Calls.RING_MS)
+                .setFullScreenIntent(incoming, true).setPublicVersion(publicVersion)
+                .addAction(endAction).addAction(answerAction);
         try {
             notifications.notify(CALL_ID, builder.build());
         } catch (SecurityException | IllegalArgumentException restricted) {
-            if (!ringing) throw restricted;
             Log.w(TAG, "Full-screen call notification rejected; posting standard call notification", restricted);
             notifications.notify(CALL_ID, builder.setFullScreenIntent(null, false).build());
         }

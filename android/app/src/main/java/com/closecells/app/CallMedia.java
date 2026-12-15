@@ -3,6 +3,7 @@ package com.closecells.app;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
+import android.media.MediaRecorder;
 import android.os.Handler;
 import android.util.Log;
 
@@ -85,6 +86,8 @@ final class CallMedia implements AutoCloseable {
         PeerTransport.initialize(context);
         if (video) egl = EglBase.create();
         JavaAudioDeviceModule audioDevice = JavaAudioDeviceModule.builder(context)
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setAudioAttributes(CallAudioOutput.voiceAttributes())
                 .setAudioRecordErrorCallback(new JavaAudioDeviceModule.AudioRecordErrorCallback() {
                     @Override public void onWebRtcAudioRecordInitError(String error) { microphoneFailed(); }
                     @Override public void onWebRtcAudioRecordStartError(
@@ -132,8 +135,7 @@ final class CallMedia implements AutoCloseable {
         texture = SurfaceTextureHelper.create("CloseCellsCamera", egl.getEglBaseContext());
         if (texture == null) throw new IllegalStateException("Kamera görüntüsü başlatılamadı.");
         videoSource = factory.createVideoSource(false);
-        camera = new CallCamera(context, main, texture, videoSource, listener::controlsChanged,
-                () -> listener.failed("Kamera bağlantısı kesildi."));
+        camera = new CallCamera(context, main, texture, videoSource, listener::controlsChanged);
         localVideo = factory.createVideoTrack("closecells-video", videoSource);
         videoSender = connection.addTrack(localVideo, Collections.singletonList("closecells-call"));
         if (videoSender == null) {

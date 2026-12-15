@@ -55,7 +55,6 @@ public final class CallActivity extends Activity {
     private LinearLayout shortcutMenu;
     private Button share;
     private boolean openHomeOnPictureInPictureEntry;
-    private boolean pictureInPictureSession;
     private boolean answerOnFocus;
     private boolean incomingScreen;
     private boolean answerAttempted;
@@ -63,7 +62,7 @@ public final class CallActivity extends Activity {
 
     static Intent intent(Context context, String id, boolean answer) {
         return new Intent(context, CallActivity.class).setAction(answer ? ANSWER : SHOW)
-                .putExtra(ID, id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                .putExtra(ID, id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 
     static Intent incomingIntent(Context context, String id) {
@@ -86,8 +85,10 @@ public final class CallActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (INCOMING.equals(intent.getAction()) && !isRingingIncoming(intent)) return;
+        Calls.Call current = MessageService.currentCall();
+        if (current != null && !current.id.equals(intent.getStringExtra(ID))) return;
         closeShortcuts();
-        releaseVideo();
+        if (!java.util.Objects.equals(intent.getStringExtra(ID), id)) releaseVideo();
         setIntent(intent);
         readIntent(intent);
         refresh();
@@ -116,24 +117,31 @@ public final class CallActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (!isInPictureInPictureMode()) pictureInPictureSession = false;
+        Calls.Call call = MessageService.currentCall();
+        if (call != null && call.id.equals(id) && call.media != null && call.media.camera() != null) {
+            call.media.camera().resumeIfNeeded();
+        }
+    }
+
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (Build.VERSION.SDK_INT >= 31 || isFinishing() || isInPictureInPictureMode()) return;
+        Calls.Call call = MessageService.currentCall();
+        if (canMinimizeVideo(call)) enterSmallCallWindow(call, false);
     }
 
     @Override protected void onStop() {
-        boolean stopSharing = pictureInPictureSession || isInPictureInPictureMode();
         openHomeOnPictureInPictureEntry = false;
-        pictureInPictureSession = false;
         closeShortcuts();
         duration.stop();
         releaseVideo();
         MessageService.detachCallScreen(this, id);
-        if (stopSharing) MessageService.stopScreenShare(id);
+        if (isFinishing() && !isChangingConfigurations()) MessageService.stopScreenShare(id);
         super.onStop();
     }
 
     @Override public void onPictureInPictureModeChanged(boolean inPictureInPicture, Configuration configuration) {
         super.onPictureInPictureModeChanged(inPictureInPicture, configuration);
-        if (inPictureInPicture) pictureInPictureSession = true;
         closeShortcuts();
         if (videoScreen != null) {
             videoScreen.showPictureInPicture(inPictureInPicture);
@@ -268,27 +276,40 @@ public final class CallActivity extends Activity {
             openPhoneHome();
             return;
         }
-        if (enterSmallCallWindow(call)) return;
+        if (enterSmallCallWindow(call, true)) return;
         shortcut.setVisibility(View.GONE);
         shortcutMenu.setVisibility(View.VISIBLE);
     }
 
-    private boolean enterSmallCallWindow(Calls.Call call) {
-        if (videoScreen == null || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-            return false;
-        }
-        PictureInPictureParams params = pictureInPictureParams(call);
-        openHomeOnPictureInPictureEntry = true;
+    private boolean canMinimizeVideo(Calls.Call call) {
+        return call != null && call.id.equals(id) && call.video && call.connectedAt >= 0
+                && videoScreen != null && !ended && !isFinishing()
+                && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private boolean enterSmallCallWindow(Calls.Call call, boolean showHome) {
+        if (!canMinimizeVideo(call) || isInPictureInPictureMode()) return false;
+        openHomeOnPictureInPictureEntry = showHome;
         shortcut.setVisibility(View.GONE);
         videoScreen.showPictureInPicture(true);
         try {
-            if (enterPictureInPictureMode(params)) return true;
-        } catch (IllegalStateException unavailable) {
-            // Android can reject entry while the activity is changing visibility.
+            if (enterPictureInPictureMode(pictureInPictureParams(call))) return true;
+        } catch (RuntimeException unavailable) {
+            // The user or the system can disable PiP. The call remains in the service.
         }
         openHomeOnPictureInPictureEntry = false;
-        videoScreen.showPictureInPicture(false);
+        if (videoScreen != null) videoScreen.showPictureInPicture(false);
+        closeShortcuts();
         return false;
+    }
+
+    private void updateSmallWindow(Calls.Call call) {
+        if (!canMinimizeVideo(call)) return;
+        try {
+            setPictureInPictureParams(pictureInPictureParams(call));
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w("CloseCellsCalls", "Picture-in-picture unavailable", unavailable);
+        }
     }
 
     private PictureInPictureParams pictureInPictureParams(Calls.Call call) {
@@ -301,6 +322,7 @@ public final class CallActivity extends Activity {
         PictureInPictureParams.Builder params = new PictureInPictureParams.Builder()
                 .setAspectRatio(new Rational(9, 16))
                 .setActions(Collections.singletonList(shareAction));
+        if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(true);
         Rect bounds = new Rect();
         if (videoScreen != null && videoScreen.getGlobalVisibleRect(bounds)) params.setSourceRectHint(bounds);
         if (Build.VERSION.SDK_INT >= 33) {
@@ -388,7 +410,8 @@ public final class CallActivity extends Activity {
             videoScreen.showCall(name, detail, call.connectedAt, connectionLabel(call));
             videoScreen.showRemoteScreen(call.remoteScreenSharing);
             videoScreen.showControls(call.muted);
-            if (inSmallWindow) setPictureInPictureParams(pictureInPictureParams(call));
+            protectSharedWindow(call.screenSharing);
+            updateSmallWindow(call);
             return;
         }
         status.setText(type + " · " + detail);
@@ -494,12 +517,38 @@ public final class CallActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (shortcutMenu.getVisibility() == View.VISIBLE) closeShortcuts();
-        else hangUp();
+        if (shortcutMenu.getVisibility() == View.VISIBLE) {
+            closeShortcuts();
+            return;
+        }
+        Calls.Call call = MessageService.currentCall();
+        if (ended || call == null || !call.id.equals(id)) {
+            finish();
+            return;
+        }
+        if (call.video && enterSmallCallWindow(call, false)) return;
+        if (!moveTaskToBack(true)) openPhoneHome();
+    }
+
+    private void disableAutoEntry() {
+        if (Build.VERSION.SDK_INT < 31 || !getPackageManager().hasSystemFeature(
+                PackageManager.FEATURE_PICTURE_IN_PICTURE)) return;
+        try {
+            setPictureInPictureParams(new PictureInPictureParams.Builder().setAutoEnterEnabled(false).build());
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w("CloseCellsCalls", "Could not reset picture-in-picture", unavailable);
+        }
+    }
+
+    void protectSharedWindow(boolean sharing) {
+        if (sharing) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }
 
     private void endScreen(String reason) {
         ended = true;
+        disableAutoEntry();
+        protectSharedWindow(false);
         closeShortcuts();
         shortcut.setVisibility(View.GONE);
         duration.stop();

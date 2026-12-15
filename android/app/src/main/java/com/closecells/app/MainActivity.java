@@ -84,6 +84,7 @@ public final class MainActivity extends Activity {
     private String activePerson;
     private LinearLayout activeTranscript;
     private TextView chatRelayStatus;
+    private TextView returnToCall;
     private TextView relaySettingsStatus;
     private final SharedPreferences.OnSharedPreferenceChangeListener relayStatusListener = (prefs, key) -> {
         if (InternetRelay.URL_KEY.equals(key) || InternetRelay.ACCESS_KEY.equals(key)
@@ -168,6 +169,8 @@ public final class MainActivity extends Activity {
             if (canShowCall()) startActivity(CallActivity.intent(MainActivity.this, id, false));
         }
 
+        @Override public void activeCallChanged() { updateCallLink(); }
+
         @Override public boolean isChatVisible(String person) {
             return person.equals(activePerson) && canShowCall();
         }
@@ -185,6 +188,7 @@ public final class MainActivity extends Activity {
         state.registerOnSharedPreferenceChangeListener(relayStatusListener);
         updateRelayStatus();
         MessageService.attach(messageObserver);
+        updateCallLink();
         state.edit().remove(BackgroundStartReceiver.USER_STOPPED).apply();
         startForegroundService(new Intent(this, MessageService.class));
         renderContacts();
@@ -284,6 +288,26 @@ public final class MainActivity extends Activity {
         }, "CloseCells davet dosyası").start();
     }
 
+    private void addCallLink(LinearLayout root) {
+        returnToCall = text("", 15, Color.WHITE);
+        returnToCall.setGravity(Gravity.CENTER);
+        returnToCall.setBackgroundColor(0xFF167254);
+        returnToCall.setOnClickListener(view -> {
+            Calls.Call call = MessageService.currentCall();
+            if (call != null) startActivity(CallActivity.intent(this, call.id, false));
+            else updateCallLink();
+        });
+        root.addView(returnToCall, new LinearLayout.LayoutParams(-1, dp(44)));
+        updateCallLink();
+    }
+
+    private void updateCallLink() {
+        Calls.Call call = MessageService.currentCall();
+        boolean active = call != null && (call.outgoing || call.stage != Calls.Stage.RINGING);
+        returnToCall.setVisibility(active ? View.VISIBLE : View.GONE);
+        if (active) returnToCall.setText(call.video ? "Görüntülü görüşmeye dön" : "Sesli görüşmeye dön");
+    }
+
     private void showHome() {
         activePerson = null;
         activeTranscript = null;
@@ -291,6 +315,7 @@ public final class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(HOME_BACKGROUND);
+        addCallLink(root);
 
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -1587,6 +1612,7 @@ public final class MainActivity extends Activity {
         LinearLayout main = new LinearLayout(this);
         main.setOrientation(LinearLayout.VERTICAL);
         main.setBackgroundColor(SURFACE);
+        addCallLink(main);
         main.addView(chatHeader(person, group), new LinearLayout.LayoutParams(-1, dp(62)));
 
         TranscriptScroll scroll = new TranscriptScroll(this);

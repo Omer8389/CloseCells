@@ -19,7 +19,9 @@ final class CallCamera implements AutoCloseable {
     private final SurfaceTextureHelper texture;
     private final VideoSource source;
     private final Consumer<String> changed;
-    private final Runnable failed;
+    private final Runnable retry = this::resumeIfNeeded;
+    private boolean needsReopen;
+    private int retries;
     private final CameraEnumerator cameras;
     private final String front;
     private final String back;
@@ -33,13 +35,12 @@ final class CallCamera implements AutoCloseable {
     private volatile String opening;
 
     CallCamera(Context context, Handler main, SurfaceTextureHelper texture, VideoSource source,
-               Consumer<String> changed, Runnable failed) {
+               Consumer<String> changed) {
         this.context = context;
         this.main = main;
         this.texture = texture;
         this.source = source;
         this.changed = changed;
-        this.failed = failed;
         cameras = Camera2Enumerator.isSupported(context)
                 ? new Camera2Enumerator(context) : new Camera1Enumerator(true);
         String[] names = cameras.getDeviceNames();
@@ -65,15 +66,16 @@ final class CallCamera implements AutoCloseable {
         opening = null;
         int session = ++generation;
         capturer = cameras.createCapturer(selected, new CameraVideoCapturer.CameraEventsHandler() {
-            @Override public void onCameraError(String error) { post(session, failed); }
-            @Override public void onCameraDisconnected() { post(session, failed); }
-            @Override public void onCameraFreezed(String error) { post(session, failed); }
+            @Override public void onCameraError(String error) { post(session, CallCamera.this::interrupted); }
+            @Override public void onCameraDisconnected() { post(session, CallCamera.this::interrupted); }
+            @Override public void onCameraFreezed(String error) { post(session, CallCamera.this::interrupted); }
             @Override public void onCameraOpening(String name) { opening = name; }
             @Override public void onCameraClosed() {}
             @Override public void onFirstFrameAvailable() {
                 post(session, () -> {
                     if (ready) return;
                     ready = true;
+                    retries = 0;
                     changed.accept("");
                 });
             }
@@ -122,11 +124,11 @@ final class CallCamera implements AutoCloseable {
         if (stoppedPrevious) {
             try {
                 // Retain the call's VideoSource and track when reopening the previous lens.
-                close();
+                releaseCapturer();
                 openSelected();
             } catch (RuntimeException error) {
                 Log.w("CloseCellsCalls", "Could not restore previous camera", error);
-                failed.run();
+                interrupted();
                 return;
             }
         }
@@ -145,7 +147,33 @@ final class CallCamera implements AutoCloseable {
         });
     }
 
+    // A foreground app can temporarily take the camera. Keep the WebRTC audio and track alive.
+    private void interrupted() {
+        releaseCapturer();
+        needsReopen = true;
+        switching = false;
+        if (retries == 0) changed.accept("Kamera duraklatıldı. Sesli görüşme devam ediyor.");
+        if (retries < 3) main.postDelayed(retry, 1500L << retries++);
+    }
+
+    void resumeIfNeeded() {
+        if (!needsReopen) return;
+        needsReopen = false;
+        main.removeCallbacks(retry);
+        try {
+            openSelected();
+        } catch (RuntimeException unavailable) {
+            interrupted();
+        }
+    }
+
     @Override public void close() {
+        needsReopen = false;
+        main.removeCallbacks(retry);
+        releaseCapturer();
+    }
+
+    private void releaseCapturer() {
         ++generation;
         ready = false;
         CameraVideoCapturer active = capturer;

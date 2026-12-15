@@ -164,7 +164,7 @@ final class VideoCallView extends FrameLayout {
 
     void bindVideo() {
         // Keep the renderers in their existing layers when exchanging the two video tracks.
-        if (pictureInPicture) videoSinks.accept(null, fullVideo);
+        if (pictureInPicture || remoteScreen) videoSinks.accept(null, fullVideo);
         else videoSinks.accept(localFullscreen ? fullVideo : previewVideo, localFullscreen ? previewVideo : fullVideo);
     }
 
@@ -173,7 +173,7 @@ final class VideoCallView extends FrameLayout {
         pictureInPicture = enabled;
         int visibility = enabled ? GONE : VISIBLE;
         top.setVisibility(visibility);
-        previewColumn.setVisibility(visibility);
+        previewColumn.setVisibility(enabled || remoteScreen ? GONE : VISIBLE);
         controls.setVisibility(visibility);
         updateVideoSizing();
         fullVideo.clearImage();
@@ -185,12 +185,17 @@ final class VideoCallView extends FrameLayout {
     void showRemoteScreen(boolean sharing) {
         if (remoteScreen == sharing) return;
         remoteScreen = sharing;
+        // The sender still receives our camera. Locally show only the shared display.
+        previewColumn.setVisibility(pictureInPicture || sharing ? GONE : VISIBLE);
+        fullVideo.clearImage();
+        previewVideo.clearImage();
         updateVideoSizing();
+        showVideoLabels();
+        bindVideo();
     }
 
     private void updateVideoSizing() {
-        sizeRenderer(fullVideo, remoteScreen && (pictureInPicture || !localFullscreen));
-        sizeRenderer(previewVideo, remoteScreen && localFullscreen);
+        sizeRenderer(fullVideo, remoteScreen);
     }
 
     private static void sizeRenderer(SurfaceViewRenderer view, boolean fit) {
@@ -217,7 +222,7 @@ final class VideoCallView extends FrameLayout {
 
     private void showVideoLabels() {
         boolean front = camera.isFront();
-        fullVideo.setMirror(!pictureInPicture && localFullscreen && front);
+        fullVideo.setMirror(!pictureInPicture && !remoteScreen && localFullscreen && front);
         previewVideo.setMirror(!localFullscreen && front);
         lens.setText(localFullscreen ? "Karşı taraf" : front ? "Ön kamera" : camera.isBack() ? "Arka kamera" : "Kamera");
     }
@@ -306,6 +311,8 @@ final class VideoCallView extends FrameLayout {
 
     private SurfaceViewRenderer renderer(boolean preview) {
         SurfaceViewRenderer renderer = new SurfaceViewRenderer(getContext());
+        // Secure both surfaces before attachment, including the first frame of a PiP projection.
+        renderer.setSecure(true);
         if (preview) renderer.setZOrderMediaOverlay(true);
         renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
         renderer.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);

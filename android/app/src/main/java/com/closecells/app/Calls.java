@@ -46,7 +46,7 @@ final class Calls {
 
     interface Route {
         boolean signal(String peer, List<String> frames, boolean direct);
-        void prepareCapture(boolean video);
+        void prepareCapture(Call call);
         void releaseCapture();
         void screenCapture(boolean active);
         PeerConnection.IceServer turnServer();
@@ -117,7 +117,7 @@ final class Calls {
     Call dial(String peer, boolean video, boolean direct) {
         if (current != null) return null;
         Call call = new Call(UUID.randomUUID().toString(), peer, video, true, direct);
-        route.prepareCapture(video);
+        route.prepareCapture(call);
         if (!send(call, video ? "v" : "r", "1")) {
             route.releaseCapture();
             return null;
@@ -132,7 +132,7 @@ final class Calls {
         Call call = matching(id);
         if (call == null || call.outgoing || call.stage != Stage.RINGING) return;
         try {
-            route.prepareCapture(call.video);
+            route.prepareCapture(call);
         } catch (RuntimeException failure) {
             Log.w(TAG, "Could not start call service for incoming call", failure);
             finish(call, "f", "Arama hizmeti başlatılamadı. CloseCells açıkken tekrar dene.");
