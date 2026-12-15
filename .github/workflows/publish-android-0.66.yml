@@ -1,0 +1,83 @@
+name: CloseCells 0.66 Android yayını
+
+on:
+  push:
+    branches: ['release/android-0.66']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-closecells-android-0-66
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    env:
+      RELEASE_TAG: v0.66
+      RELEASE_DIR: ${{ runner.temp }}/closecells-066
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platform-tools build-tools;35.0.0'
+      - name: Reassemble and verify the signed APKs
+        run: |
+          set -euo pipefail
+          python3 .github/releases/reassemble-android-0.66.py
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          for file in "$RELEASE_DIR"/*.apk; do
+            "$tools/zipalign" -c -P 16 4 "$file"
+            "$tools/apksigner" verify --min-sdk-version 26 --print-certs "$file" | tee "$file.certificate"
+            grep -Fx 'Signer #1 certificate SHA-256 digest: 81b8200e08a323a5b044731784901c24e9738d503e6486c3c32c1531747239ce' "$file.certificate"
+            "$tools/aapt" dump badging "$file" > "$file.badging"
+            grep -F "package: name='com.closecells.app.directcontacttest' versionCode='67' versionName='0.66'" "$file.badging"
+            grep -Fx "sdkVersion:'26'" "$file.badging"
+          done
+          grep -Fx "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'" "$RELEASE_DIR/CloseCells.apk.badging"
+          curl -fLsS --retry 3 'https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar' -o "$RUNNER_TEMP/zxing-core.jar"
+          echo "ca1349214a356cd7958651b2d5a0e1f3811a9c4b  $RUNNER_TEMP/zxing-core.jar" | sha1sum -c -
+      - name: Enable hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-closecells-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Install signed APK and scan its QR on Android 8.0
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          target: default
+          arch: x86
+          profile: pixel_2
+          disable-animations: true
+          emulator-boot-timeout: 180
+          emulator-options: -no-window -gpu software -feature -Vulkan -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: timeout --kill-after=5 120 bash .github/releases/android-0.66-smoke.sh "$RELEASE_DIR/CloseCells.apk"
+      - name: Publish and verify the latest direct download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" "$RELEASE_DIR/CloseCells.apk" "$RELEASE_DIR/CloseCells.apk.sha256" \
+              "$RELEASE_DIR/CloseCells-0.66-Redmi.apk" "$RELEASE_DIR/CloseCells-0.66-Redmi.apk.sha256" \
+              --draft --target "$GITHUB_SHA" --title 'CloseCells 0.66 Android' --notes-file .github/releases/android-0.66.md
+          fi
+          mkdir -p "$RELEASE_DIR/downloaded"
+          gh release download "$RELEASE_TAG" --pattern '*.apk' --dir "$RELEASE_DIR/downloaded"
+          for file in "$RELEASE_DIR"/*.apk; do
+            cmp "$file" "$RELEASE_DIR/downloaded/$(basename "$file")"
+          done
+          gh release edit "$RELEASE_TAG" --draft=false --latest
+          curl -fLsS --retry 4 --retry-all-errors \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/CloseCells.apk" -o "$RELEASE_DIR/downloaded/latest.apk"
+          cmp "$RELEASE_DIR/CloseCells.apk" "$RELEASE_DIR/downloaded/latest.apk"

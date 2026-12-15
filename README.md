@@ -1,24 +1,9 @@
-# CloseCells
+# CloseCells 0.66
 
-Sürüm: 0.01 — proje temeli (1 Aralık 2026)
+**Android 8.0 ve üzeri için [CloseCells.apk](https://github.com/Omer8389/CloseCells/releases/latest/download/CloseCells.apk)**. Genel APK, 32 ve 64 bit ARM ile x86 ve x86_64 cihazları kapsar.
 
-CloseCells, önce aile içinde kullanılacak, daha sonra büyümeye açık, kullanıcı kontrolünde güvenli iletişim ve sosyal paylaşım platformudur.
+Redmi Note 10S üzerinde doğrulanan imzalı paket, [CloseCells-0.66-Redmi.apk](https://github.com/Omer8389/CloseCells/releases/download/v0.66/CloseCells-0.66-Redmi.apk) adıyla da sunulur.
 
-## Hedefler
-- Android 8+ ve iOS 11+ hedefi (bağımlılık ve gerçek cihaz testleriyle doğrulanacak).
-- Özel mesajlaşma, sesli ve görüntülü arama, fotoğraf, video ve doküman aktarımı.
-- Aileye özel gönderiler, yorumlar ve paylaşım yetkileri.
-- Merkezi mesaj/veri deposuna bağımlılığı azaltan, cihazlar arası aktarım ve şifreli yerel depolama.
-- Kullanıcı kontrollü üyelik, cihaz doğrulama, yedekleme ve kurtarma.
+**İndirme barkodu** doğrudan GitHub’daki güncel Android APK’sını indirir. Kurulu uygulamanın üzerine güncellemek için APK’yı aç.
 
-## Geliştirme ilkeleri
-- Kaynak kod bu özel GitHub deposunda sürümlenir; TAİM ayrı bir projedir.
-- Kararlı ana dal, izole geliştirme dalları, küçük değişiklikler, test ve geri dönüş imkanı.
-- Gizli anahtarlar, imza dosyaları, gerçek aile verileri ve erişim belirteçleri depoya konmaz.
-- Güvenlik ve uyumluluk doğrulanmadan üretim sürümü ilan edilmez.
-
-## Belgeler
-- [Yol haritası](docs/ROADMAP.md)
-- [Güvenlik ilkeleri](SECURITY.md)
-
-Bu başlangıç bir çalışan mobil uygulama veya güvenlik garantisi değildir.
+Genel APK, telefonda doğrulanan 0.66 paketiyle aynı uygulama kodunu ve imzayı kullanır. Diğer işlemci kütüphaneleri aynı WebRTC sürümünden eklenmiştir. Yayın öncesinde Android 8.0 emülatöründe tam imzalı APK ile kurulum, açılış ve QR okuma kontrol edilir.

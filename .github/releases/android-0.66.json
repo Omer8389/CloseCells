@@ -1,0 +1,39 @@
+{
+  "CloseCells.apk": {
+    "size": 26454672,
+    "sha256": "ff882c79b279a957f04407f330633e920d72bf05d359c2a1726d6689d18d6a38",
+    "parts": [
+      {
+        "name": "CloseCells.apk.part01",
+        "size": 9000000,
+        "git": "efad8ac83d873290f6248db7e65ed4c4b178de2e"
+      },
+      {
+        "name": "CloseCells.apk.part02",
+        "size": 9000000,
+        "git": "90d0f72d19d40b166ecfbde8c3afc77bf8f9ef65"
+      },
+      {
+        "name": "CloseCells.apk.part03",
+        "size": 8454672,
+        "git": "0b4b503fabaf8ffc4f1226053bc882011481a0a7"
+      }
+    ]
+  },
+  "CloseCells-0.66-Redmi.apk": {
+    "size": 9824649,
+    "sha256": "7236499c5ae643224e06691e62b349bdce1daa3ad69e30c329fae7141ff14b98",
+    "parts": [
+      {
+        "name": "CloseCells-0.66-Redmi.apk.part01",
+        "size": 9000000,
+        "git": "34498c2f0c860ac11bdcc8384cf4540871b2ce3d"
+      },
+      {
+        "name": "CloseCells-0.66-Redmi.apk.part02",
+        "size": 824649,
+        "git": "ccca05f2868afc1a205db0d0b71e65b82e6a44ee"
+      }
+    ]
+  }
+}
