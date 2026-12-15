@@ -78,7 +78,6 @@ public final class MessageService extends Service {
     private Calls calls;
     private ProfileSync profiles;
     private CallActivity callScreen;
-    private CallReturnShortcut callReturnShortcut;
     private Calls.Call foregroundCall;
     private boolean foregroundStarted;
     private int captureTypes;
@@ -179,7 +178,6 @@ public final class MessageService extends Service {
             }
         });
         notifications = getSystemService(NotificationManager.class);
-        callReturnShortcut = new CallReturnShortcut(this);
         NotificationChannel connection = new NotificationChannel(
                 SERVICE_CHANNEL, "İnternet bağlantısı", NotificationManager.IMPORTANCE_LOW);
         connection.setShowBadge(false);
@@ -382,9 +380,7 @@ public final class MessageService extends Service {
     static void attachCallScreen(CallActivity activity) {
         if (running == null) return;
         running.callScreen = activity;
-        running.updateCallReturnShortcut();
-        Calls.Call call = currentCall();
-        if (call != null && call.screenSharing && call.media != null) call.media.pauseDisplay(true);
+        callScreenModeChanged(activity);
     }
 
     static void detachCallScreen(CallActivity activity, String id) {
@@ -396,16 +392,14 @@ public final class MessageService extends Service {
             call.media.pauseDisplay(false);
         }
         refreshCallNotification(id);
-        running.updateCallReturnShortcut();
     }
 
     static void callScreenModeChanged(CallActivity activity) {
-        if (running != null && running.callScreen == activity) running.updateCallReturnShortcut();
-    }
-
-    private void updateCallReturnShortcut() {
-        boolean fullCallScreenVisible = callScreen != null && !callScreen.isInPictureInPictureMode();
-        callReturnShortcut.update(calls.current(), fullCallScreenVisible);
+        if (running == null || running.callScreen != activity) return;
+        Calls.Call call = currentCall();
+        if (call != null && call.screenSharing && call.media != null) {
+            call.media.pauseDisplay(!activity.isSmallCallWindow(call.id));
+        }
     }
 
     static void refreshCallNotification(String id) {
@@ -436,26 +430,29 @@ public final class MessageService extends Service {
         if (running != null) running.calls.mute(id);
     }
 
-    static boolean startScreenShare(String id, Intent permission) {
+    static boolean startScreenShare(String id, Intent permission, boolean keepPreview) {
         Calls.Call call = currentCall();
         if (call == null || !call.id.equals(id) || call.screenSharing) return false;
-        if (running.callScreen != null && !running.callScreen.isFinishing()) return false;
-        running.callReturnShortcut.hide();
-        boolean started = running.calls.startScreenShare(id, permission);
-        if (!started) running.updateCallReturnShortcut();
-        return started;
+        CallActivity screen = running.callScreen;
+        boolean hasPreview = screen != null && screen.isSmallCallWindow(id);
+        if (screen != null && !screen.isFinishing() && (!keepPreview || !hasPreview)) return false;
+        return running.calls.startScreenShare(id, permission, keepPreview && hasPreview);
     }
 
     static void stopScreenShare(String id) {
         if (running != null) running.calls.stopScreenShare(id);
     }
 
-    static boolean prepareScreenShare(String id, boolean fromPip) {
+    static boolean prepareScreenShare(String id, boolean keepPreview) {
         if (running == null) return false;
         CallActivity screen = running.callScreen;
-        if (fromPip && (screen == null || !screen.isSmallCallWindow(id))) return false;
+        if (keepPreview) return screen != null && screen.isSmallCallWindow(id);
         if (screen != null) screen.dismissForProjection(id);
         return true;
+    }
+
+    static boolean hasCallPreview(String id) {
+        return running != null && running.callScreen != null && running.callScreen.isSmallCallWindow(id);
     }
 
     static PendingIntent screenShareStopAction(Context context, String id) {
@@ -490,7 +487,6 @@ public final class MessageService extends Service {
         if (ringing && observer != null) observer.incomingCall(call.id);
         if (observer != null) observer.activeCallChanged();
         if (callScreen != null) callScreen.changed(call, reason);
-        updateCallReturnShortcut();
     }
 
     private void postMissedCallNotification(Calls.Call call) {
@@ -524,14 +520,15 @@ public final class MessageService extends Service {
         if (name == null || name.trim().isEmpty()) name = "CloseCells";
         String label = call.screenSharing ? "Ekran paylaşımı açık"
                 : call.remoteScreenSharing ? "Ekran paylaşımını izliyorsun"
-                : call.video ? "Görüntülü görüşme" : "Sesli görüşme";
+                : call.video ? "Görüntülü görüşme sürüyor" : "Sesli görüşme sürüyor";
         if (call.stage == Calls.Stage.RECONNECTING) label = "Yeniden bağlanıyor…";
         else if (call.connectedAt < 0) label = "Arama bağlanıyor…";
         PendingIntent show = showCall(call);
         PendingIntent end = callServiceAction(this, END_CALL, call.id);
+        int icon = call.video ? R.drawable.ic_video_call : R.drawable.ic_voice;
         Notification.Builder builder = new Notification.Builder(this, ONGOING_CHANNEL)
-                .setSmallIcon(R.drawable.ic_call_active).setColor(0xFF136B50)
-                .setSubText("CloseCells · Görüşmeye dön").setAutoCancel(false)
+                .setSmallIcon(icon).setColor(0xFF136B50)
+                .setSubText("CloseCells").setAutoCancel(false)
                 .setContentTitle(name).setContentText(label).setContentIntent(show)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_CALL).setOngoing(true);
@@ -1476,7 +1473,6 @@ public final class MessageService extends Service {
 
     @Override
     public void onDestroy() {
-        callReturnShortcut.hide();
         running = null;
         if (observer != null) observer.connectionModeChanged();
         if (connectivity != null && networkCallback != null) {

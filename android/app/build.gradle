@@ -10,8 +10,8 @@ android {
         applicationId 'com.closecells.app.directcontacttest'
         minSdk 26
         targetSdk 34
-        versionCode 65
-        versionName '0.64'
+        versionCode 66
+        versionName '0.65'
         manifestPlaceholders = [closeCellsLabel: ('CloseCells ' + versionName)]
     }
 

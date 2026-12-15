@@ -25,7 +25,7 @@ final class VideoCallView extends FrameLayout {
     private static final Locale TURKISH = Locale.forLanguageTag("tr-TR");
 
     private final SurfaceViewRenderer fullVideo;
-    private final SurfaceViewRenderer previewVideo;
+    private final VideoPreview previewVideo;
     interface Sinks { void accept(VideoSink local, VideoSink remoteCamera, VideoSink display); }
     private final Sinks videoSinks;
     private final Calls.Call call;
@@ -62,11 +62,11 @@ final class VideoCallView extends FrameLayout {
         camera = media.camera();
         audio = media.audioOutput();
         this.videoSinks = videoSinks;
-        fullVideo = renderer(false);
-        previewVideo = renderer(true);
+        fullVideo = renderer();
+        previewVideo = new VideoPreview(context);
         fullVideo.init(media.eglContext(), null);
         try {
-            previewVideo.init(media.eglContext(), null);
+            previewVideo.init(media.eglContext());
         } catch (RuntimeException | LinkageError failure) {
             fullVideo.release();
             throw failure;
@@ -106,8 +106,8 @@ final class VideoCallView extends FrameLayout {
         previewPosition.rightMargin = dp(14);
         addView(previewColumn, previewPosition);
         preview = new FrameLayout(context);
-        preview.setBackground(CallControls.surface(context, 0xD913252A, 5));
-        preview.setPadding(dp(2), dp(2), dp(2), dp(2));
+        preview.setBackground(CallControls.surface(context, 0xD913252A, 16));
+        preview.setClipToOutline(true);
         preview.addView(previewVideo, new LayoutParams(-1, -1));
         preview.setContentDescription("Küçük görüntü paneli. Yer değiştirmek için iki kez dokun.");
         preview.setOnClickListener(view -> swapVideo());
@@ -116,7 +116,7 @@ final class VideoCallView extends FrameLayout {
         lens.setGravity(Gravity.CENTER);
         lens.setBackgroundColor(0xB313252A);
         preview.addView(lens, new LayoutParams(-1, dp(25), Gravity.BOTTOM));
-        previewColumn.addView(preview, new LinearLayout.LayoutParams(-1, dp(124)));
+        previewColumn.addView(preview, new LinearLayout.LayoutParams(-1, dp(224)));
         hideCamera = previewAction("×", "Paylaşanın kamerasını gizle", true);
         preview.addView(hideCamera, new LayoutParams(dp(44), dp(44), Gravity.TOP | Gravity.RIGHT));
         showCamera = previewAction("Kamerayı göster", "Paylaşanın kamerasını göster", false);
@@ -196,6 +196,7 @@ final class VideoCallView extends FrameLayout {
     }
 
     void bindVideo() {
+        updateVideoSizing();
         boolean separateCamera = remoteScreen && call.dualVideo;
         boolean canToggle = separateCamera && !pictureInPicture;
         hideCamera.setVisibility(canToggle && !call.remoteCameraHidden ? VISIBLE : GONE);
@@ -219,7 +220,8 @@ final class VideoCallView extends FrameLayout {
             cameraPreview = null;
             previewColumn.setVisibility(pictureInPicture || remoteScreen ? GONE : VISIBLE);
         }
-        if (separateCamera) videoSinks.accept(null, cameraPreview, fullVideo);
+        if (pictureInPicture && call.screenSharing && call.dualVideo) videoSinks.accept(null, fullVideo, null);
+        else if (separateCamera) videoSinks.accept(null, cameraPreview, fullVideo);
         else if (pictureInPicture || remoteScreen) videoSinks.accept(null, fullVideo, null);
         else videoSinks.accept(localFullscreen ? fullVideo : previewVideo,
                 localFullscreen ? previewVideo : fullVideo, null);
@@ -260,7 +262,7 @@ final class VideoCallView extends FrameLayout {
     }
 
     private void updateVideoSizing() {
-        sizeRenderer(fullVideo, remoteScreen);
+        sizeRenderer(fullVideo, remoteScreen && !(pictureInPicture && call.screenSharing && call.dualVideo));
     }
 
     private static void sizeRenderer(SurfaceViewRenderer view, boolean fit) {
@@ -377,11 +379,10 @@ final class VideoCallView extends FrameLayout {
         }
     }
 
-    private SurfaceViewRenderer renderer(boolean preview) {
+    private SurfaceViewRenderer renderer() {
         SurfaceViewRenderer renderer = new SurfaceViewRenderer(getContext());
         // Secure both surfaces before attachment, including the first frame of a PiP projection.
         renderer.setSecure(true);
-        if (preview) renderer.setZOrderMediaOverlay(true);
         renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
         renderer.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         return renderer;

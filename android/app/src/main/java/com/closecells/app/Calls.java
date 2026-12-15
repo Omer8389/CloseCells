@@ -66,6 +66,7 @@ final class Calls {
         boolean muted;
         boolean missed;
         boolean screenSharing;
+        boolean keepPreviewWhileSharing;
         boolean remoteScreenSharing;
         boolean dualVideo;
         boolean remoteCameraHidden;
@@ -352,7 +353,7 @@ final class Calls {
         if (call != null && call.media != null) call.media.showVideo(local, remote, display);
     }
 
-    boolean startScreenShare(String id, Intent permission) {
+    boolean startScreenShare(String id, Intent permission, boolean keepPreview) {
         Call call = matching(id);
         if (call == null || !call.video || call.stage != Stage.CONNECTED || call.media == null
                 || call.screenSharing || permission == null) return false;
@@ -365,6 +366,7 @@ final class Calls {
             return false;
         }
         call.screenSharing = true;
+        call.keepPreviewWhileSharing = keepPreview;
         publishScreenState(call);
         notifyChange(call, "");
         return true;
@@ -380,6 +382,7 @@ final class Calls {
             route.controlsChanged(call, "Kamera görüntüsü yeniden açılamadı.");
         } finally {
             call.screenSharing = false;
+            call.keepPreviewWhileSharing = false;
             releaseScreenCapture();
         }
         publishScreenState(call);

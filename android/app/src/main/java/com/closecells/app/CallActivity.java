@@ -16,7 +16,6 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Rational;
@@ -58,6 +57,7 @@ public final class CallActivity extends Activity {
     private Button share;
     private Button notificationSettings;
     private boolean leavingForProjection;
+    private String shareAfterEnteringSmallWindow;
     private boolean answerOnFocus;
     private boolean incomingScreen;
     private boolean answerAttempted;
@@ -137,6 +137,7 @@ public final class CallActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        shareAfterEnteringSmallWindow = null;
         closeShortcuts();
         duration.stop();
         releaseVideo();
@@ -150,7 +151,13 @@ public final class CallActivity extends Activity {
         closeShortcuts();
         updateNotificationWarning();
         MessageService.callScreenModeChanged(this);
-        if (inPictureInPicture) MessageService.refreshCallNotification(id);
+        if (inPictureInPicture) {
+            MessageService.refreshCallNotification(id);
+            if (id != null && id.equals(shareAfterEnteringSmallWindow)) {
+                shareAfterEnteringSmallWindow = null;
+                startActivity(ScreenSharePermissionActivity.intent(this, id, true));
+            }
+        }
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -218,7 +225,7 @@ public final class CallActivity extends Activity {
         standardScreen = root;
         content = new FrameLayout(this);
         content.addView(standardScreen, new FrameLayout.LayoutParams(-1, -1));
-        notificationSettings = shortcutButton("Görüşme bildirimini aç", this::openCallReturnSettings);
+        notificationSettings = shortcutButton("Görüşme bildirimini aç", this::openNotificationSettings);
         notificationSettings.setVisibility(View.GONE);
         notificationSettings.setBackground(CallControls.ripple(this, 0xF07B4106, 18));
         FrameLayout.LayoutParams warning = new FrameLayout.LayoutParams(-2, dp(48),
@@ -233,9 +240,7 @@ public final class CallActivity extends Activity {
         Calls.Call call = MessageService.currentCall();
         boolean active = !ended && !isInPictureInPictureMode() && !controlsHidden() && call != null
                 && call.id.equals(id) && call.connectedAt >= 0;
-        boolean offerShortcut = !Settings.canDrawOverlays(this);
-        notificationSettings.setText(offerShortcut ? "Sol üstte dönüş kısayolunu aç" : "Görüşme bildirimini aç");
-        notificationSettings.setVisibility(active && (offerShortcut || callNotificationBlocked()) ? View.VISIBLE : View.GONE);
+        notificationSettings.setVisibility(active && callNotificationBlocked() ? View.VISIBLE : View.GONE);
     }
 
     private boolean callNotificationBlocked() {
@@ -243,32 +248,6 @@ public final class CallActivity extends Activity {
         NotificationChannel channel = manager.getNotificationChannel(MessageService.ONGOING_CHANNEL);
         return !manager.areNotificationsEnabled() || (channel != null
                 && channel.getImportance() <= NotificationManager.IMPORTANCE_MIN);
-    }
-
-    private void openCallReturnSettings() {
-        if (Settings.canDrawOverlays(this)) {
-            openNotificationSettings();
-            return;
-        }
-        AlertDialog.Builder prompt = new AlertDialog.Builder(this).setTitle("Görüşmeye tek dokunuşla dön")
-                .setMessage("CloseCells’in diğer uygulamaların üzerinde gösterilmesine izin ver. "
-                        + "Görüşmeden ayrılınca ekranın sol üstünde küçük bir telefon düğmesi görünür.")
-                .setNegativeButton("Vazgeç", null)
-                .setPositiveButton("İzni aç", (dialog, which) -> openOverlaySettings());
-        if (callNotificationBlocked()) {
-            prompt.setNeutralButton("Bildirim ayarları", (dialog, which) -> openNotificationSettings());
-        }
-        prompt.show();
-    }
-
-    private void openOverlaySettings() {
-        Intent settings = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.fromParts("package", getPackageName(), null));
-        try {
-            startActivity(settings);
-        } catch (ActivityNotFoundException | SecurityException unavailable) {
-            new FirstRunPermissions(this, getSharedPreferences("closecells", MODE_PRIVATE)).openAppSettings();
-        }
     }
 
     private void openNotificationSettings() {
@@ -341,7 +320,8 @@ public final class CallActivity extends Activity {
 
     private boolean canMinimizeVideo(Calls.Call call) {
         return call != null && call.id.equals(id) && call.video && call.connectedAt >= 0
-                && videoScreen != null && !ended && !isFinishing() && !call.screenSharing && !leavingForProjection
+                && videoScreen != null && !ended && !isFinishing() && !leavingForProjection
+                && (!call.screenSharing || call.keepPreviewWhileSharing)
                 && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
     }
 
@@ -440,9 +420,28 @@ public final class CallActivity extends Activity {
             return;
         }
         if (call.stage != Calls.Stage.CONNECTED) return;
+        if (canMinimizeVideo(call)) {
+            ScreenSharePermissionActivity.choosePreview(this, withPreview -> openShareConsent(call, withPreview), null);
+        } else {
+            openShareConsent(call, false);
+        }
+    }
+
+    private void openShareConsent(Calls.Call call, boolean withPreview) {
+        if (isFinishing() || call != MessageService.currentCall() || call.stage != Calls.Stage.CONNECTED) return;
+        if (withPreview) {
+            if (isSmallCallWindow(call.id)) {
+                startActivity(ScreenSharePermissionActivity.intent(this, call.id, true));
+                return;
+            }
+            shareAfterEnteringSmallWindow = call.id;
+            if (enterSmallCallWindow(call)) return;
+            shareAfterEnteringSmallWindow = null;
+            Toast.makeText(this, "Küçük pencere açılamadı.", Toast.LENGTH_SHORT).show();
+        }
         leavingForProjection = true;
         disableAutoEntry();
-        startActivity(ScreenSharePermissionActivity.intent(this, id));
+        startActivity(ScreenSharePermissionActivity.intent(this, call.id, false));
     }
 
     private static String screenShareLabel(Calls.Call call) {
@@ -476,12 +475,14 @@ public final class CallActivity extends Activity {
         share.setEnabled(call.screenSharing || call.stage == Calls.Stage.CONNECTED);
         share.setText(screenShareLabel(call));
         if (call.video && call.media != null && call.media.eglContext() != null) {
-            protectSharedWindow(call.screenSharing);
             if (videoScreen == null) createVideo(call);
-            if (call.screenSharing) detail += " · Paylaşım duraklatıldı. Başka ekrana geçince devam eder.";
+            if (call.screenSharing && !inSmallWindow) {
+                detail += " · Paylaşım duraklatıldı. Başka ekrana geçince devam eder.";
+            }
             else if (call.remoteScreenSharing) detail += " · Karşı taraf ekranını paylaşıyor";
             videoScreen.showCall(name, detail, call.connectedAt, connectionLabel(call));
             videoScreen.showControls(call.muted);
+            videoScreen.bindVideo();
             updateSmallWindow(call);
             return;
         }
@@ -635,6 +636,7 @@ public final class CallActivity extends Activity {
 
     private void createVideo(Calls.Call call) {
         String videoCallId = id;
+        protectSharedWindow(true);
         videoScreen = new VideoCallView(this, call, () -> MessageService.muteCall(videoCallId), this::hangUp,
                 (local, remote, display) -> MessageService.showCallVideo(videoCallId, local, remote, display));
         videoScreen.setOnClickListener(view -> {
@@ -663,6 +665,7 @@ public final class CallActivity extends Activity {
             } finally {
                 content.removeView(previous);
                 standardScreen.setVisibility(View.VISIBLE);
+                protectSharedWindow(false);
             }
         }
     }
