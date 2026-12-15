@@ -1,0 +1,4 @@
+311803a8e4dbc58b8fb3d9726d3c7a530afaaac32ed6665ecbcc4f619dbfa7b5  CloseCells-0.64-Redmi.apk
+8982ba16a19d9e154da1ffb4d8239dcfc807e11bb9f87f90041a66b8ffe29302  CloseCells-0.64-ARM32.apk
+928561502c0a82a081ebfba625d1d9d76715bd294c90a63f5cc5b3507c0b0129  CloseCells-0.64-x86.apk
+e51e32a36fea811338e5e1a4eaf6f4ba167be96ee980eda41eee94f4412e0cd5  CloseCells-0.64-x86_64.apk
