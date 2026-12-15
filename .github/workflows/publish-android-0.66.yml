@@ -17,11 +17,12 @@ jobs:
     timeout-minutes: 18
     env:
       RELEASE_TAG: v0.66
-      RELEASE_DIR: ${{ runner.temp }}/closecells-066
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Set package output directory
+        run: echo "RELEASE_DIR=$RUNNER_TEMP/closecells-066" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
