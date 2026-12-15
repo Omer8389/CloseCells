@@ -16,6 +16,7 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Rational;
@@ -121,6 +122,7 @@ public final class CallActivity extends Activity {
         super.onResume();
         updateNotificationWarning();
         MessageService.refreshCallNotification(id);
+        MessageService.callScreenModeChanged(this);
         Calls.Call call = MessageService.currentCall();
         if (call != null && call.id.equals(id) && call.media != null && call.media.camera() != null) {
             call.media.camera().resumeIfNeeded();
@@ -147,6 +149,7 @@ public final class CallActivity extends Activity {
         if (videoScreen != null) videoScreen.showPictureInPicture(inPictureInPicture);
         closeShortcuts();
         updateNotificationWarning();
+        MessageService.callScreenModeChanged(this);
         if (inPictureInPicture) MessageService.refreshCallNotification(id);
     }
 
@@ -215,7 +218,7 @@ public final class CallActivity extends Activity {
         standardScreen = root;
         content = new FrameLayout(this);
         content.addView(standardScreen, new FrameLayout.LayoutParams(-1, -1));
-        notificationSettings = shortcutButton("Görüşme bildirimini aç", this::openNotificationSettings);
+        notificationSettings = shortcutButton("Görüşme bildirimini aç", this::openCallReturnSettings);
         notificationSettings.setVisibility(View.GONE);
         notificationSettings.setBackground(CallControls.ripple(this, 0xF07B4106, 18));
         FrameLayout.LayoutParams warning = new FrameLayout.LayoutParams(-2, dp(48),
@@ -230,11 +233,42 @@ public final class CallActivity extends Activity {
         Calls.Call call = MessageService.currentCall();
         boolean active = !ended && !isInPictureInPictureMode() && !controlsHidden() && call != null
                 && call.id.equals(id) && call.connectedAt >= 0;
+        boolean offerShortcut = !Settings.canDrawOverlays(this);
+        notificationSettings.setText(offerShortcut ? "Sol üstte dönüş kısayolunu aç" : "Görüşme bildirimini aç");
+        notificationSettings.setVisibility(active && (offerShortcut || callNotificationBlocked()) ? View.VISIBLE : View.GONE);
+    }
+
+    private boolean callNotificationBlocked() {
         NotificationManager manager = getSystemService(NotificationManager.class);
         NotificationChannel channel = manager.getNotificationChannel(MessageService.ONGOING_CHANNEL);
-        boolean blocked = !manager.areNotificationsEnabled() || (channel != null
+        return !manager.areNotificationsEnabled() || (channel != null
                 && channel.getImportance() <= NotificationManager.IMPORTANCE_MIN);
-        notificationSettings.setVisibility(active && blocked ? View.VISIBLE : View.GONE);
+    }
+
+    private void openCallReturnSettings() {
+        if (Settings.canDrawOverlays(this)) {
+            openNotificationSettings();
+            return;
+        }
+        AlertDialog.Builder prompt = new AlertDialog.Builder(this).setTitle("Görüşmeye tek dokunuşla dön")
+                .setMessage("CloseCells’in diğer uygulamaların üzerinde gösterilmesine izin ver. "
+                        + "Görüşmeden ayrılınca ekranın sol üstünde küçük bir telefon düğmesi görünür.")
+                .setNegativeButton("Vazgeç", null)
+                .setPositiveButton("İzni aç", (dialog, which) -> openOverlaySettings());
+        if (callNotificationBlocked()) {
+            prompt.setNeutralButton("Bildirim ayarları", (dialog, which) -> openNotificationSettings());
+        }
+        prompt.show();
+    }
+
+    private void openOverlaySettings() {
+        Intent settings = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.fromParts("package", getPackageName(), null));
+        try {
+            startActivity(settings);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            new FirstRunPermissions(this, getSharedPreferences("closecells", MODE_PRIVATE)).openAppSettings();
+        }
     }
 
     private void openNotificationSettings() {

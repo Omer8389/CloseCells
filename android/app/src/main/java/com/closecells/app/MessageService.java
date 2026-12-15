@@ -78,6 +78,7 @@ public final class MessageService extends Service {
     private Calls calls;
     private ProfileSync profiles;
     private CallActivity callScreen;
+    private CallReturnShortcut callReturnShortcut;
     private Calls.Call foregroundCall;
     private boolean foregroundStarted;
     private int captureTypes;
@@ -178,6 +179,7 @@ public final class MessageService extends Service {
             }
         });
         notifications = getSystemService(NotificationManager.class);
+        callReturnShortcut = new CallReturnShortcut(this);
         NotificationChannel connection = new NotificationChannel(
                 SERVICE_CHANNEL, "İnternet bağlantısı", NotificationManager.IMPORTANCE_LOW);
         connection.setShowBadge(false);
@@ -380,6 +382,7 @@ public final class MessageService extends Service {
     static void attachCallScreen(CallActivity activity) {
         if (running == null) return;
         running.callScreen = activity;
+        running.updateCallReturnShortcut();
         Calls.Call call = currentCall();
         if (call != null && call.screenSharing && call.media != null) call.media.pauseDisplay(true);
     }
@@ -393,6 +396,16 @@ public final class MessageService extends Service {
             call.media.pauseDisplay(false);
         }
         refreshCallNotification(id);
+        running.updateCallReturnShortcut();
+    }
+
+    static void callScreenModeChanged(CallActivity activity) {
+        if (running != null && running.callScreen == activity) running.updateCallReturnShortcut();
+    }
+
+    private void updateCallReturnShortcut() {
+        boolean fullCallScreenVisible = callScreen != null && !callScreen.isInPictureInPictureMode();
+        callReturnShortcut.update(calls.current(), fullCallScreenVisible);
     }
 
     static void refreshCallNotification(String id) {
@@ -427,7 +440,10 @@ public final class MessageService extends Service {
         Calls.Call call = currentCall();
         if (call == null || !call.id.equals(id) || call.screenSharing) return false;
         if (running.callScreen != null && !running.callScreen.isFinishing()) return false;
-        return running.calls.startScreenShare(id, permission);
+        running.callReturnShortcut.hide();
+        boolean started = running.calls.startScreenShare(id, permission);
+        if (!started) running.updateCallReturnShortcut();
+        return started;
     }
 
     static void stopScreenShare(String id) {
@@ -474,6 +490,7 @@ public final class MessageService extends Service {
         if (ringing && observer != null) observer.incomingCall(call.id);
         if (observer != null) observer.activeCallChanged();
         if (callScreen != null) callScreen.changed(call, reason);
+        updateCallReturnShortcut();
     }
 
     private void postMissedCallNotification(Calls.Call call) {
@@ -1459,6 +1476,7 @@ public final class MessageService extends Service {
 
     @Override
     public void onDestroy() {
+        callReturnShortcut.hide();
         running = null;
         if (observer != null) observer.connectionModeChanged();
         if (connectivity != null && networkCallback != null) {
